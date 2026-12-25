@@ -4,12 +4,12 @@ import AppKit
 /// Something that can sit on the Touch Bar.
 enum Widget: Hashable, Identifiable {
     case media, previous, next, timer, memory, clips, apps, dock
-    case banner, shelf, battery, awake, calendar, controls, status, weather
+    case banner, shelf, battery, awake, calendar, controls, status, weather, output
     case custom(String)          // one of the user's own, by its id
 
     static let builtIn: [Widget] = [
         .media, .previous, .next, .timer, .memory, .clips, .apps, .dock,
-        .banner, .shelf, .battery, .awake, .calendar, .controls, .status, .weather,
+        .banner, .shelf, .battery, .awake, .calendar, .controls, .status, .weather, .output,
     ]
 
     /// The name used in the saved layout.
@@ -38,10 +38,10 @@ enum Widget: Hashable, Identifiable {
         case .previous: return "Previous track"
         case .next: return "Next track"
         case .timer: return "Focus timer"
-        case .memory: return "System (CPU and memory)"
+        case .memory: return "System stats"
         case .clips: return "Clipboard history"
-        case .apps: return "Dock button (opens the Dock page)"
-        case .dock: return "Dock icons, directly on the bar"
+        case .apps: return "Dock button"
+        case .dock: return "Dock icons on the bar"
         case .banner: return "Name banner"
         case .shelf: return "File shelf"
         case .battery: return "Battery"
@@ -50,13 +50,13 @@ enum Widget: Hashable, Identifiable {
         case .controls: return "Brightness and volume"
         case .status: return "Status (clock, Wi-Fi, battery)"
         case .weather: return "Weather"
+        case .output: return "Sound output"
         case .custom: return custom?.name ?? "Button"
         }
     }
 
     @MainActor var shortName: String {
         switch self {
-        case .memory: return "System"
         case .apps: return "Dock button"
         case .dock: return "Dock icons"
         case .controls: return "Bright. + volume"
@@ -83,15 +83,62 @@ enum Widget: Hashable, Identifiable {
         case .controls: return "slider.horizontal.3"
         case .status: return "clock"
         case .weather: return "cloud.sun"
+        case .output: return "hifispeaker.fill"
         case .custom: return custom?.shownSymbol ?? "questionmark"
         }
     }
 
     var defaultPlace: Place {
         switch self {
-        case .media, .next, .timer, .memory, .clips, .apps: return .main
+        case .media, .next, .timer, .memory, .clips, .apps, .output: return .main
         case .banner, .shelf, .battery, .awake, .calendar, .controls, .status, .custom: return .more
         case .previous, .dock, .weather: return .off
+        }
+    }
+
+    /// Its own colour, for those who like them.
+    var color: NSColor {
+        switch self {
+        case .media, .previous, .next: return .systemPink
+        case .timer: return .systemOrange
+        case .memory, .battery: return .systemGreen
+        case .clips: return .systemBlue
+        case .apps, .dock: return .systemIndigo
+        case .banner: return .systemPurple
+        case .shelf, .status: return .systemTeal
+        case .awake: return .systemBrown
+        case .calendar: return .systemRed
+        case .controls: return .systemYellow
+        case .weather: return .systemCyan
+        case .output: return .systemMint
+        case .custom(let id):
+            // Each of the user's own buttons keeps the same colour.
+            let colors: [NSColor] = [.systemBlue, .systemPurple, .systemOrange, .systemTeal, .systemPink, .systemGreen]
+            return colors[id.utf8.reduce(0) { ($0 &* 31 &+ Int($1)) & 0xFFFF } % colors.count]
+        }
+    }
+
+    /// What it does, for the options and the guide.
+    var help: String {
+        switch self {
+        case .media: return "Tap to play or pause. Swipe to change track. Hold and slide to seek."
+        case .previous: return "Tap for the previous track. Hold to jump back a few seconds."
+        case .next: return "Tap for the next track. Hold to jump ahead a few seconds."
+        case .timer: return "Tap to start or stop. Hold to choose another time, or to add minutes while it runs."
+        case .memory: return "Tap for all the details. Hold to choose what it shows. The colour turns orange, then red, when the Mac is busy, hot or low on memory."
+        case .clips: return "Tap to see what you copied lately. Hold and slide to copy one again. Kept in memory only, and passwords are skipped."
+        case .apps: return "Tap for the whole Dock. Hold and slide to switch between running apps."
+        case .dock: return "The Dock's icons straight on the main page. Swipe to scroll."
+        case .banner: return "Tap to fill the Touch Bar with your name. Hold to choose a style."
+        case .shelf: return "Tap for the files on the shelf. Hold to send them all with AirDrop."
+        case .battery: return "Tap for the battery settings. Hold to turn the display off."
+        case .awake: return "Tap to keep the Mac from sleeping. Hold to choose for how long."
+        case .calendar: return "Shows what's next in the coming 24 hours. Hold for the ones after it."
+        case .controls: return "Tap for a slider, or slide on the button straight away."
+        case .status: return "Date, clock, Wi-Fi and battery. Hold for their settings."
+        case .weather: return "Tap to open Weather. Hold to change the unit or the city."
+        case .output: return "Tap to send sound to the next device. Hold and slide to pick one."
+        case .custom: return "Your own button. Hold it for more."
         }
     }
 
@@ -99,15 +146,15 @@ enum Widget: Hashable, Identifiable {
     @MainActor var width: CGFloat {
         switch self {
         case .media: return CGFloat(Prefs.shared.mediaWidth)
-        case .previous, .next, .clips, .apps, .banner: return 44
+        case .previous, .next, .clips, .apps, .banner, .output: return 44
         case .shelf: return 60
-        case .timer: return 90
-        case .memory: return Prefs.shared.systemShows == "both" ? (Prefs.shared.showSwap ? 172 : 140) : 100
+        case .timer: return 98
+        case .memory: return SystemStats.buttonWidth
         case .dock: return 300
         case .battery: return 96
         case .weather: return 90
-        case .awake: return 126
-        case .calendar: return 170
+        case .awake: return 130
+        case .calendar: return 200
         case .controls: return 96
         case .status: return 190
         case .custom: return custom?.width ?? 44
@@ -117,7 +164,7 @@ enum Widget: Hashable, Identifiable {
 
 enum Place: String, CaseIterable {
     case main, more, off
-    var name: String { self == .main ? "Main" : self == .more ? "More" : "Off" }
+    var name: String { self == .main ? "Main page" : self == .more ? "More page" : "Hidden" }
 }
 
 struct WidgetSlot: Identifiable, Equatable {
@@ -142,12 +189,13 @@ private func loadSlots() -> [WidgetSlot] {
               let place = Place(rawValue: parts[1]) else { return nil }
         return WidgetSlot(widget: widget, place: place)
     }
-    // Widgets added in a later version go first in their default place, so they get noticed.
+    // Widgets added in a later version go first on their default page, so they get noticed. On the main
+    // page they go last, so nothing the user arranged moves.
     var slots = saved
     for widget in (Widget.builtIn + loadButtons().map { .custom($0.id) }).reversed() where !saved.contains(where: { $0.widget == widget }) {
-        let place = widget.defaultPlace
+        let place = widget.defaultPlace, isLast = place == .main && !saved.isEmpty
         slots.insert(WidgetSlot(widget: widget, place: place),
-                     at: slots.firstIndex { $0.place == place } ?? slots.count)
+                     at: isLast ? slots.count : slots.firstIndex { $0.place == place } ?? slots.count)
     }
     return slots
 }
@@ -167,6 +215,13 @@ final class Prefs: ObservableObject {
     @Published var fullWidth = load("fullWidth", false) { didSet { save("fullWidth", fullWidth) } }
     @Published var openAtStart = load("openAtStart", false) { didSet { save("openAtStart", openAtStart) } }
 
+    // Live lines, in the empty end of the main page
+    @Published var lines = load("lines", true) { didSet { save("lines", lines) } }
+    @Published var linesTyping = load("linesTyping", true) { didSet { save("linesTyping", linesTyping) } }
+    @Published var linesMusic = load("linesMusic", true) { didSet { save("linesMusic", linesMusic) } }
+    @Published var linesStyle = LineStyle(rawValue: load("linesStyle", "waves")) ?? .waves { didSet { save("linesStyle", linesStyle.rawValue) } }
+    @Published var linesPaint = LinePaint(rawValue: load("linesPaint", "neon")) ?? .neon { didSet { save("linesPaint", linesPaint.rawValue) } }
+
     // Now playing
     @Published var mediaWidth = load("mediaWidth", 150.0) { didSet { save("mediaWidth", mediaWidth) } }
     @Published var showArt = load("showArt", true) { didSet { save("showArt", showArt) } }
@@ -174,6 +229,9 @@ final class Prefs: ObservableObject {
     @Published var tintFromArt = load("tintFromArt", true) { didSet { save("tintFromArt", tintFromArt) } }
 
     // Look
+    /// The colour of Touch Bar buttons: grey, coloured icons, or coloured buttons.
+    enum Colors: String, CaseIterable { case off, icons, buttons }
+    @Published var colors = Colors(rawValue: load("colors", "off")) ?? .off { didSet { save("colors", colors.rawValue) } }
     @Published var theme = load("theme", "system") { didSet { save("theme", theme); Themes.shared.reload() } }
 
     // Screen saver. Zero minutes means never.
@@ -181,8 +239,9 @@ final class Prefs: ObservableObject {
     @Published var saverMinutes = min(1, load("saverMinutes", 0.5)) { didSet { save("saverMinutes", saverMinutes) } }
 
     // Tools
-    /// What the system button shows: "both", "cpu", "memory" or "heat".
-    @Published var systemShows = load("systemShows", "both") { didSet { save("systemShows", systemShows) } }
+    @Published var systemShows = SystemStats.Shows(rawValue: load("systemShows", "both")) ?? .both {
+        didSet { save("systemShows", systemShows.rawValue) }
+    }
     @Published var focusMinutes = load("focusMinutes", 25) { didSet { save("focusMinutes", focusMinutes) } }
     @Published var maxClips = load("maxClips", 6) { didSet { save("maxClips", maxClips) } }
     @Published var showSwap = load("showSwap", true) { didSet { save("showSwap", showSwap) } }
@@ -240,7 +299,7 @@ final class Prefs: ObservableObject {
     /// Ready-made layouts. Anything not on the main page goes to its usual place behind it.
     static let layouts: [(name: String, symbol: String, main: [Widget])] = [
         ("Everyday", "house", [.media, .next, .timer, .memory, .clips, .apps]),
-        ("Music", "music.note", [.previous, .media, .next, .controls, .timer]),
+        ("Music", "music.note", [.previous, .media, .next, .controls, .output, .timer]),
         ("Work", "briefcase", [.calendar, .timer, .clips, .shelf, .awake, .apps]),
         ("Monitor", "cpu", [.memory, .battery, .status, .apps]),
     ]

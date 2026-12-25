@@ -59,6 +59,7 @@ struct LayoutEditor: View {
                 .accessibilityAddTraits(isOn ? .isSelected : [])
             }
             Spacer()
+            HelpButton(title: "Arranging the Touch Bar", text: "Drag buttons to where you want them, also between pages. Click one for its options. The buttons at the top are ready-made layouts to start from. Undo takes back the last change.")
             Button { editing = CustomButton() } label: { Label("New button…", systemImage: "plus") }
             Button(action: undo) {
                 Label("Undo", systemImage: "arrow.uturn.backward")
@@ -76,9 +77,9 @@ struct LayoutEditor: View {
         let hidden = place == .main ? plan.noRoom : []
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(place == .main ? "Main page" : place == .more ? "More page" : "Not on the Touch Bar")
+                Text(place == .main ? "Main page" : place == .more ? "More page" : "Hidden")
                     .font(.system(size: 12, weight: .semibold))
-                Text(place == .main ? "What you see first" : place == .more ? "Behind the … button. Swipe to scroll" : "Drag up to add")
+                Text(place == .main ? "What you see first" : place == .more ? "Behind the … button. Swipe to scroll" : "Not on the Touch Bar. Drag up to add")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
                 Spacer()
                 if !hidden.isEmpty {
@@ -392,6 +393,10 @@ private struct WidgetOptions: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label(widget.name, systemImage: widget.symbol).font(.headline)
+            if widget.custom == nil {
+                Text(widget.help).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 380, alignment: .leading)
+            }
             Picker("Place", selection: Binding(get: { place }, set: move)) {
                 ForEach(Place.allCases, id: \.self) { Text($0.name).tag($0) }
             }
@@ -406,20 +411,17 @@ private struct WidgetOptions: View {
         switch widget {
         case .media:
             Slider(value: $prefs.mediaWidth, in: 100...320, step: 10) { Text("Width") }
-            Toggle("Album art", isOn: $prefs.showArt)
+            Toggle("Album cover", isOn: $prefs.showArt)
             Toggle("Moving bars", isOn: $prefs.showBars)
-            Toggle("Use the album's colour", isOn: $prefs.tintFromArt)
+            Toggle("Colour from the cover", isOn: $prefs.tintFromArt)
         case .timer:
             TimeButtons(minutes: Binding(get: { Double(prefs.focusMinutes) }, set: { prefs.focusMinutes = Int($0) }),
                         presets: [15, 25, 45, 60], range: 5...180).frame(width: 420)
         case .memory:
-            Picker("Shows", selection: $prefs.systemShows) {
-                Text("CPU and memory").tag("both")
-                Text("CPU").tag("cpu")
-                Text("Memory").tag("memory")
-                Text("Temperature").tag("heat")
+            Picker("Button shows", selection: $prefs.systemShows) {
+                ForEach(SystemStats.Shows.offered) { Text($0.name).tag($0) }
             }
-            Toggle("Show swap beside memory", isOn: $prefs.showSwap)
+            Toggle("Include swap", isOn: $prefs.showSwap)
         case .clips: Stepper("Remember \(prefs.maxClips) items", value: $prefs.maxClips, in: 1...20)
         case .dock, .apps:
             Toggle("Finder", isOn: $prefs.dockFinder)

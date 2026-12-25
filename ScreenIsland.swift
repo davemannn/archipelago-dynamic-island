@@ -32,6 +32,7 @@ final class IslandModel: ObservableObject {
     @Published var isOfferingDrop = false    // a file is being dragged somewhere
     @Published var isSettled = false         // open, and done moving
     @Published var isDropTarget = false      // and it is over the island now
+    @Published var isOverAirDrop = false     // on its right end, which sends the file instead
     @Published var notch: CGSize?            // of the screen it is on, if that has one
     static let content = CGSize(width: 500, height: 166)
 
@@ -106,6 +107,7 @@ final class ScreenIsland {
         }
         // Files dropped anywhere on the island.
         var dragOver: (Bool) -> Void = { _ in }
+        var dragMoved: (NSPoint) -> Void = { _ in }
         var dropped: ([URL]) -> Void = { _ in }
         private func accepts(_ info: NSDraggingInfo) -> Bool {
             Prefs.shared.shelf && info.draggingSource == nil
@@ -117,10 +119,15 @@ final class ScreenIsland {
             dragOver(true)
             return .copy
         }
-        override func draggingUpdated(_ info: NSDraggingInfo) -> NSDragOperation { accepts(info) ? .copy : [] }
+        override func draggingUpdated(_ info: NSDraggingInfo) -> NSDragOperation {
+            guard accepts(info) else { return [] }
+            dragMoved(convert(info.draggingLocation, from: nil))
+            return .copy
+        }
         override func draggingExited(_ info: NSDraggingInfo?) { dragOver(false) }
         override func prepareForDragOperation(_ info: NSDraggingInfo) -> Bool { accepts(info) }
         override func performDragOperation(_ info: NSDraggingInfo) -> Bool {
+            dragMoved(convert(info.draggingLocation, from: nil))
             let urls = info.draggingPasteboard.readObjects(
                 forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
             dropped(urls)
@@ -137,6 +144,7 @@ final class ScreenIsland {
     private var shrinkTarget = CGSize.zero
     private var noticeEnd: DispatchWorkItem?
     private var openCheck: Timer?
+    private var staysUntil = Date.distantPast
 
     /// Follows the settings and whatever is happening. Safe to call often.
     func update() {
@@ -210,20 +218,43 @@ final class ScreenIsland {
 
     private func dragOver(_ isOver: Bool) {
         model.isDropTarget = isOver
+        if !isOver { model.isOverAirDrop = false }
         if isOver {
             model.showsShelf = true
             setOpen(true)
         }
     }
 
+    /// The AirDrop box is at the right end of the open shelf.
+    private func dragMoved(to point: NSPoint) {
+        let width = panel?.frame.width ?? 0
+        let edge = (width + IslandModel.content.width) / 2 - IslandView.shelfMargin - IslandView.airDropWidth - 6
+        let isOver = model.isOpen && point.x > edge
+        if model.isOverAirDrop != isOver { model.isOverAirDrop = isOver }
+    }
+
     private func dropped(_ urls: [URL]) {
+        let sends = model.isOverAirDrop
         model.isDropTarget = false
-        model.showsShelf = true
-        Shelf.shared.add(urls)
+        model.isOverAirDrop = false
+        if sends {
+            setOpen(false)
+            // Let the drag finish first, or its end takes the AirDrop window's focus away.
+            DispatchQueue.main.async { Shelf.shared.send(urls) }
+        } else {
+            model.showsShelf = true
+            Shelf.shared.add(urls)
+        }
+    }
+
+    /// Opened from the menu, so the pointer isn't on it yet. It waits a few seconds for it.
+    func openFromMenu() {
+        staysUntil = Date().addingTimeInterval(6)
+        setOpen(true)
     }
 
     private func closeIfPointerLeft() {
-        guard let panel, NSEvent.pressedMouseButtons == 0,
+        guard staysUntil < Date(), let panel, NSEvent.pressedMouseButtons == 0,
               !panel.frame.insetBy(dx: -1, dy: -1).contains(NSEvent.mouseLocation) else { return }
         model.isDropTarget = false
         setOpen(false)
@@ -248,6 +279,11 @@ final class ScreenIsland {
 
     private func resize() {
         let target = model.isOpen ? model.openSize : model.restingSize
+        // A shrink that was planned for another size would cut off what is showing now.
+        if shrinkTarget != target {
+            shrink?.cancel()
+            shrink = nil
+        }
         // The frame differs too when the screen itself changed.
         guard model.size != target || panel?.frame != frame(for: target) else { return }
         // The window only stays larger than the island while it animates, so it never
@@ -309,6 +345,7 @@ final class ScreenIsland {
         host.sizingOptions = []
         host.pointerMoved = { [weak self] in self?.pointerMoved() }
         host.dragOver = { [weak self] in self?.dragOver($0) }
+        host.dragMoved = { [weak self] in self?.dragMoved(to: $0) }
         host.dropped = { [weak self] in self?.dropped($0) }
         host.registerForDraggedTypes([.fileURL])
         panel.contentView = host
@@ -370,6 +407,7 @@ struct IslandView: View {
     @ObservedObject private var themes = Themes.shared
     @Namespace private var space
     static let bannerHeight: CGFloat = 92
+    static let shelfMargin: CGFloat = 32, airDropWidth: CGFloat = 104
     let tap: () -> Void
 
     private var look: Theme { model.notch == nil ? themes.current : themes.current.besideNotch }
@@ -530,55 +568,79 @@ struct IslandView: View {
 
     private var shelfPage: some View {
         VStack(spacing: 10) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) { ForEach(shelf.items) { ShelfTile(item: $0, ink: ink) } }
-                    .padding(.horizontal, 2)
-                    .frame(minWidth: 430, alignment: .leading)
-            }
-            .frame(height: 96)
-            .overlay {
-                if shelf.items.isEmpty || model.isDropTarget {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(ink.opacity(model.isDropTarget ? 0.9 : 0.3),
-                                      style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
-                    if shelf.items.isEmpty {
-                        Label("Drop files here", systemImage: "tray.and.arrow.down")
-                            .font(.system(size: 13, weight: .medium)).foregroundStyle(ink.opacity(0.7))
+            HStack(spacing: 12) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) { ForEach(shelf.items) { ShelfTile(item: $0, ink: ink) } }
+                        .padding(.horizontal, 2)
+                        .frame(minHeight: 96, alignment: .leading)
+                }
+                .overlay {
+                    if shelf.items.isEmpty || model.isDropTarget {
+                        let isTarget = model.isDropTarget && !model.isOverAirDrop
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(ink.opacity(isTarget ? 0.9 : 0.3),
+                                          style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
+                        if shelf.items.isEmpty {
+                            Label(model.isDropTarget ? "Keep it here" : "Drop files here", systemImage: "tray.and.arrow.down")
+                                .font(.system(size: 13, weight: .medium)).foregroundStyle(ink.opacity(isTarget ? 1 : 0.7))
+                        }
                     }
                 }
+                airDropBox
             }
+            .frame(height: 96)
             HStack(spacing: 14) {
                 control("chevron.left", "Back to the player", 13) { model.showsShelf = false }
-                Text(shelf.items.count == 1 ? "1 file" : "\(shelf.items.count) files")
+                Text(shelf.items.isEmpty ? "The shelf is empty" : shelf.items.count == 1 ? "1 file" : "\(shelf.items.count) files")
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(ink.opacity(0.6))
                 Spacer()
                 if !shelf.items.isEmpty {
                     Button("Clear") { shelf.clear() }
                         .font(.system(size: 12)).foregroundStyle(ink.opacity(0.7))
-                    Button { shelf.airDrop() } label: {
-                        Label("AirDrop", systemImage: "dot.radiowaves.left.and.right")
-                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 5)
-                            .background(Capsule().fill(Color.themeAccent))
-                    }
+                        .help("Takes the files off the shelf. The files themselves stay where they are.")
                 }
             }
             .buttonStyle(PressStyle())
         }
-        .padding(.horizontal, 32)
+        .padding(.horizontal, Self.shelfMargin)
         .padding(.top, 14)
         .padding(.bottom, 12)
         .frame(width: IslandModel.content.width, height: IslandModel.content.height)
     }
 
+    /// Drop a file on it to send it straight away, or click it to send what is on the shelf.
+    private var airDropBox: some View {
+        let isTarget = model.isDropTarget && model.isOverAirDrop
+        return Button { if shelf.items.isEmpty { shelf.chooseAndSend() } else { shelf.airDrop() } } label: {
+            VStack(spacing: 5) {
+                Image(systemName: "dot.radiowaves.left.and.right").font(.system(size: 24, weight: .medium))
+                Text("AirDrop").font(.system(size: 12, weight: .semibold))
+                Text(model.isDropTarget ? "Drop to send" : shelf.items.isEmpty ? "Choose files…"
+                     : shelf.items.count == 1 ? "Send the file" : "Send all \(shelf.items.count)")
+                    .font(.system(size: 10)).opacity(0.8)
+            }
+            .foregroundStyle(.white)
+            .frame(width: Self.airDropWidth, height: 96)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.themeAccent.opacity(isTarget || !model.isDropTarget ? 1 : 0.6)))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(isTarget ? 0.9 : 0), lineWidth: 2))
+        }
+        .buttonStyle(PressStyle())
+        .animation(.easeOut(duration: 0.15), value: isTarget)
+        .help(shelf.items.isEmpty ? "Choose files and send them with AirDrop" : "Send everything on the shelf with AirDrop")
+    }
+
     private var tools: some View {
         HStack(spacing: 12) {
             if let battery = live.battery {
-                Label("\(battery.percent)%", systemImage: battery.isPluggedIn ? "bolt.fill" : "battery.75")
+                Label { Text(SystemStats.pad("\(battery.percent)%", to: 4)).monospacedDigit() } icon: {
+                    Image(systemName: battery.isPluggedIn ? "bolt.fill" : "battery.75").frame(width: 18)
+                }
+                    .fixedSize()
                     .foregroundStyle(battery.isPluggedIn ? .green
                         : battery.percent <= lowBatteryPercent ? .red : ink.opacity(0.7))
             }
-            StatsLabel()
+            StatsLabel(showsHeat: music.player == nil)      // no room for it beside the player
             if let event = live.nextEvent {
                 Button { live.openCalendar() } label: { Label(event, systemImage: "calendar") }
                     .lineLimit(1)
@@ -683,9 +745,12 @@ struct PressStyle: ButtonStyle {
 
 /// Exists only while the island is open, like the progress bar, so it costs nothing when closed.
 private struct StatsLabel: View {
+    let showsHeat: Bool
     @ObservedObject private var stats = SystemStats.shared
     var body: some View {
-        Label("\(Int((stats.cpu * 100).rounded()))%  \(stats.memory.usedGB, specifier: "%.1f") GB", systemImage: "cpu")
+        // The text keeps its length, so the buttons beside it stay where they are.
+        Label([stats.cpuText, stats.usedText + " GB", showsHeat ? stats.heatText : nil]
+            .compactMap { $0 }.joined(separator: "  "), systemImage: "cpu")
             .monospacedDigit().contentTransition(.numericText())
             .animation(.easeOut(duration: 0.3), value: stats.cpu)
             .lineLimit(1).fixedSize()

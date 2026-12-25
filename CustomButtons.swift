@@ -300,14 +300,16 @@ struct ButtonForm: View {
 
 /// A made button as it looks on the Touch Bar.
 struct CustomPicture: View {
+    @ObservedObject private var prefs = Prefs.shared
     let button: CustomButton
+    private var widget: Widget { .custom(button.id) }
     var body: some View {
-        BarKey(width: button.width) {
+        BarKey(width: button.width, color: BarButton.face(widget).map(Color.init(nsColor:))) {
             HStack(spacing: 7) {
                 if button.kind == .app && !button.target.isEmpty {
                     Image(nsImage: DockReader.icon(for: URL(fileURLWithPath: button.target))).resizable().frame(width: 22, height: 22)
                 } else {
-                    Image(systemName: button.shownSymbol)
+                    Image(systemName: button.shownSymbol).foregroundStyle(prefs.colors == .icons ? Color(nsColor: widget.color) : .white)
                 }
                 if button.showsTitle { Text(button.name) }
             }

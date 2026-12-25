@@ -39,10 +39,28 @@ final class Shelf: ObservableObject {
     func airDrop(_ only: URL? = nil) {
         items.removeAll { !FileManager.default.fileExists(atPath: $0.url.path) }
         onChange()
-        let urls = only.map { [$0] } ?? items.map(\.url)
-        guard !urls.isEmpty, let service = NSSharingService(named: .sendViaAirDrop) else { return }
+        send(only.map { [$0] } ?? items.map(\.url))
+    }
+
+    /// Opens the AirDrop window for these files, whether they are on the shelf or not.
+    func send(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
         NSApp.activate(ignoringOtherApps: true)
-        if service.canPerform(withItems: urls) { service.perform(withItems: urls) } else { NSSound.beep() }
+        if let service = NSSharingService(named: .sendViaAirDrop), service.canPerform(withItems: urls) {
+            service.perform(withItems: urls)
+        } else {
+            Live.shared.notify("exclamationmark.triangle.fill", "AirDrop needs Wi-Fi and Bluetooth on", .orange)
+        }
+    }
+
+    /// For the AirDrop button while the shelf is empty.
+    func chooseAndSend() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.prompt = "AirDrop"
+        panel.message = "Choose files to send with AirDrop"
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK { send(panel.urls) }
     }
 
     private func loadPreview(_ url: URL) {

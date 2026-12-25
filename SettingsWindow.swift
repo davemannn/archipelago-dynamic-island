@@ -40,10 +40,10 @@ enum LoginItem {
 
 enum SettingsTab: String, CaseIterable {
     case general = "General", look = "Themes", screen = "Screen Island", layout = "Touch Bar"
-    case banner = "Banner", music = "Now Playing", dock = "Dock", status = "Status"
+    case tools = "Tools", lines = "Live Lines", banner = "Banner", music = "Now Playing", dock = "Dock", status = "Status"
 
     /// The sections inside the Touch Bar tab.
-    static let touchBar: [SettingsTab] = [.layout, .banner, .music, .dock, .status]
+    static let touchBar: [SettingsTab] = [.layout, .tools, .music, .dock, .status, .banner, .lines]
 
     /// The tabs along the top. Without a Touch Bar, the banner and the music settings still
     /// matter for the screen island, so they get tabs of their own.
@@ -61,6 +61,8 @@ enum SettingsTab: String, CaseIterable {
         case .general: return "gearshape"
         case .look: return "paintpalette"
         case .layout: return "rectangle.and.hand.point.up.left"
+        case .tools: return "wrench.and.screwdriver"
+        case .lines: return "waveform.path"
         case .banner: return "paintbrush.pointed"
         case .music: return "music.note"
         case .dock: return "dock.rectangle"
@@ -89,6 +91,8 @@ struct SettingsView: View {
                 case .general: general
                 case .look: look
                 case .layout: layout
+                case .tools: tools
+                case .lines: lines
                 case .banner: banner
                 case .music: music
                 case .dock: dock
@@ -112,7 +116,7 @@ struct SettingsView: View {
                     Label(item == .layout ? "Layout" : item.rawValue, systemImage: item == .layout ? "square.grid.3x1.below.line.grid.1x2" : item.symbol)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(isOn ? Color.white : .primary)
-                        .padding(.horizontal, 12).frame(height: 26)
+                        .padding(.horizontal, 9).frame(height: 26)
                         .background {
                             if isOn { Capsule().fill(Color.accentColor).matchedGeometryEffect(id: "section", in: space) }
                         }
@@ -156,13 +160,7 @@ struct SettingsView: View {
     // MARK: General
 
     private var general: some View {
-        previewed {
-            preview(.only([.timer, .memory, .clips]))
-            if SystemTouchBar.isAvailable && prefs.saverMinutes > 0 {
-                Banner().frame(height: 30).accessibilityLabel("Screen saver preview")
-                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
-            }
-        } form: {
+        Form {
             Section("Starting up") {
                 Toggle("Open \(appName) at login", isOn: Binding(
                     get: { opensAtLogin },
@@ -171,62 +169,109 @@ struct SettingsView: View {
                         opensAtLogin = LoginItem.isOn
                     }))
                 if let loginError { Text(loginError).foregroundStyle(.red) }
-                if SystemTouchBar.isAvailable {
-                    Toggle("Open the Touch Bar island when \(appName) starts", isOn: $prefs.openAtStart)
-                }
             }
-            Section("Tools") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Focus timer")
-                    TimeButtons(minutes: Binding(get: { Double(prefs.focusMinutes) },
-                                                 set: { prefs.focusMinutes = Int($0) }),
-                                presets: [5, 10, 15, 25, 45, 60, 90], range: 5...180)
-                }
-                .padding(.vertical, 2)
-                Stepper("Clipboard history: \(prefs.maxClips) items", value: $prefs.maxClips, in: 1...20)
-                Picker("System button shows", selection: $prefs.systemShows) {
-                    Text("CPU and memory").tag("both")
-                    Text("CPU").tag("cpu")
-                    Text("Memory").tag("memory")
-                    Text("Temperature").tag("heat")
-                }
-                Toggle("Show swap beside memory", isOn: $prefs.showSwap)
-            }
-            if SystemTouchBar.isAvailable { saverSection }
             Section("Permissions") {
                 HStack {
-                    VStack(alignment: .leading) {
-                        Text("Accessibility")
-                        Text("Needed for the esc button and Dock badges.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+                    Named("Accessibility", "Lets \(appName) press esc for you, read the unread badges in the Dock, and notice that you are typing for the live lines. It never looks at which key you press.\n\nmacOS can forget this after an update while the switch still looks on. If esc stops working, remove \(appName) from the list with the minus button and allow it again.")
                     Spacer()
-                    if hasAccessibility {
-                        Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                    } else {
-                        Button("Allow…") {
-                            let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-                            hasAccessibility = AXIsProcessTrustedWithOptions(options)
-                        }
-                    }
+                    AccessibilityStatus(isAllowed: $hasAccessibility)
+                }
+            }
+            Section("Help") {
+                HStack {
+                    Text("What everything does, and what to try when something's off")
+                    Spacer()
+                    Button("Open the guide") { GuideWindow.show() }
                 }
             }
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: prefs.saverMinutes > 0)
+        .formStyle(.grouped)
         .onReceive(NotificationCenter.default.publisher(
             for: NSApplication.didBecomeActiveNotification)) { _ in hasAccessibility = AXIsProcessTrusted() }
+    }
+
+    // MARK: Tools
+
+    private var tools: some View {
+        previewed { TouchBarPreview(page: .only([.timer, .memory, .clips])) } form: {
+            Section { focusTimer }
+            Section("System stats") {
+                Picker(selection: $prefs.systemShows) {
+                    ForEach(SystemStats.Shows.offered) { Text($0.name).tag($0) }
+                } label: { Named("Button shows", Widget.memory.help) }
+                Toggle(isOn: $prefs.showSwap) {
+                    Named("Include swap", "Swap is memory macOS had to move to the disk. It is the number after the plus sign. A large one that keeps growing means the Mac needs more memory than it has.")
+                }
+            }
+            Section("Clipboard history") {
+                Stepper(value: $prefs.maxClips, in: 1...20) {
+                    Named("Remember \(prefs.maxClips) \(prefs.maxClips == 1 ? "item" : "items")", "Text you copied lately. It is kept in memory only and is gone when \(appName) quits. Anything a password manager marks as secret is skipped.")
+                }
+            }
+        }
+    }
+
+    private var focusTimer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Named("Focus timer length", "How long the timer runs when you start it with a tap. " + (SystemTouchBar.isAvailable ? "Hold the timer on the Touch Bar to pick another time just once." : "The timer button is in the screen island."))
+            TimeButtons(minutes: Binding(get: { Double(prefs.focusMinutes) },
+                                         set: { prefs.focusMinutes = Int($0) }),
+                        presets: [5, 10, 15, 25, 45, 60, 90], range: 5...180)
+        }
+        .padding(.vertical, 2)
+    }
+
+    // MARK: Live lines
+
+    private var lines: some View {
+        previewed {
+            TouchBarPreview(page: .main)
+            LinesPicture().frame(height: 40).padding(8)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black))
+                .opacity(prefs.lines ? 1 : 0.35)
+            Text("Type, or drag across the lines, to try them.").font(.caption).foregroundStyle(.secondary)
+        } form: {
+            Section {
+                Toggle(isOn: $prefs.lines) {
+                    Named("Show live lines", "They fill whatever room is left at the end of the main page, and never push a button off it. If the page is full, there are no lines.")
+                }
+            }
+            Section {
+                Picker(selection: $prefs.linesStyle) {
+                    ForEach(LineStyle.allCases) { Text($0.name).tag($0) }
+                } label: { Text("Style"); Text(prefs.linesStyle.help) }
+                .pickerStyle(.segmented)
+                Picker("Colours", selection: $prefs.linesPaint) {
+                    ForEach(LinePaint.allCases) { Text($0.name).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Toggle(isOn: $prefs.linesTyping) {
+                    Named("Move when I type", "Only that a key went down is noticed. Which key is never looked at or kept. It needs the Accessibility permission to notice typing in other apps.")
+                }
+                if prefs.linesTyping && !hasAccessibility {
+                    HStack {
+                        Text("Needs the Accessibility permission.").font(.caption).foregroundStyle(.orange)
+                        Spacer()
+                        AccessibilityStatus(isAllowed: $hasAccessibility)
+                    }
+                }
+                Toggle(isOn: $prefs.linesMusic) {
+                    Named("Move while music plays", "They sway for as long as something plays. They don't listen to the sound, so they don't follow the beat exactly.")
+                }
+            }
+            .disabled(!prefs.lines)
+        }
     }
 
     private var saverSection: some View {
         Section("Touch Bar screen saver") {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Show the name banner when the Mac is idle for")
+                Named("Show the banner when I stop for", "After this long without a key, click or touch, the banner takes over the Touch Bar. Move the pointer, or touch the banner, to end it.\n\nmacOS turns the Touch Bar off after about 75 seconds without input. Apps can't change that, so the banner ends then too.")
                 TimeButtons(minutes: $prefs.saverMinutes, presets: [0.25, 0.5, 0.75, 1], range: 0.25...1, step: 0.25, never: true)
             }
             .padding(.vertical, 2)
             HStack {
-                Text("Move the pointer, or touch the banner, to end it. macOS turns the Touch Bar off after about 75 seconds without input, and that ends it too.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text("Move the pointer or touch the banner to end it.").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Try it now") { Live.shared.previewSaver() }
             }
@@ -263,7 +308,21 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     LayoutEditor(openTab: open)
-                    Toggle("Use the full width and hide the Control Strip while open", isOn: $prefs.fullWidth)
+                    Divider()
+                    Toggle(isOn: $prefs.fullWidth) {
+                        Named("Use the whole Touch Bar", "Hides Apple's Control Strip (brightness, volume, Siri) while \(appName) is open, which leaves room for about six more buttons. Put Brightness and volume on a page to keep those at hand.")
+                    }
+                    Toggle(isOn: $prefs.openAtStart) {
+                        Named("Open on the Touch Bar when \(appName) starts", "Otherwise, open it with the islands button in the Control Strip, or from the menu bar.")
+                    }
+                    Picker(selection: $prefs.colors) {
+                        Text("Off").tag(Prefs.Colors.off)
+                        Text("Coloured icons").tag(Prefs.Colors.icons)
+                        Text("Coloured buttons").tag(Prefs.Colors.buttons)
+                    } label: {
+                        Named("Button colours", "Gives every kind of button its own colour, so it's quicker to find. Buttons that show a state, like a running timer or a low battery, keep their usual colours. The song keeps the colour of its cover.")
+                    }
+                    .pickerStyle(.segmented).fixedSize()
                 }
                 .padding(20)
             }
@@ -304,13 +363,14 @@ struct SettingsView: View {
                 Picker("Style", selection: $prefs.bannerStyle) {
                     ForEach(BannerStyle.allCases) { Text($0.name).tag($0.rawValue) }
                 }
-                Picker("Paint", selection: $prefs.bannerPaint) {
+                Picker("Colours", selection: $prefs.bannerPaint) {
                     ForEach(BannerPaint.allCases) { Text($0.name).tag($0.rawValue) }
                 }
                 .pickerStyle(.segmented)
                 Slider(value: $prefs.bannerSpeed, in: 15...160) { Text("Speed") }
-                Toggle("L33t speak", isOn: $prefs.bannerLeet)
+                Toggle(isOn: $prefs.bannerLeet) { Named("L33t speak", "Swaps letters for numbers that look like them, so \"elite\" becomes \"3l1t3\".") }
             }
+            if SystemTouchBar.isAvailable { saverSection }
         }
     }
 
@@ -319,11 +379,9 @@ struct SettingsView: View {
     private var music: some View {
         previewed { preview(.only([.previous, .media, .next])) } form: {
             Section {
-                Toggle("Show album art", isOn: $prefs.showArt)
-                Toggle("Show moving bars while music plays", isOn: $prefs.showBars)
-                Toggle("Use the album's colour", isOn: $prefs.tintFromArt)
-            } footer: {
-                Text("The moving bars and the colour also apply to the screen island.").font(.caption).foregroundStyle(.secondary)
+                Toggle("Album cover", isOn: $prefs.showArt)
+                Toggle(isOn: $prefs.showBars) { Named("Moving bars", "The small bars beside the song while it plays. Also in the screen island.") }
+                Toggle(isOn: $prefs.tintFromArt) { Named("Colour from the cover", "Colours the button like the album cover. Also in the screen island.") }
             }
             if SystemTouchBar.isAvailable {
                 Section("Button") {
@@ -342,10 +400,10 @@ struct SettingsView: View {
     private var dock: some View {
         previewed { TouchBarPreview(page: .dock) } form: {
             Section {
-                Toggle("Show Finder", isOn: $prefs.dockFinder)
-                Toggle("Show Trash", isOn: $prefs.dockTrash)
-                Toggle("Only show running apps", isOn: $prefs.dockOnlyRunning)
-                Toggle("Show unread badges", isOn: $prefs.dockBadges)
+                Toggle("Finder", isOn: $prefs.dockFinder)
+                Toggle("Trash", isOn: $prefs.dockTrash)
+                Toggle(isOn: $prefs.dockOnlyRunning) { Named("Only running apps", "Leaves out apps that sit in your Dock but aren't open.") }
+                Toggle(isOn: $prefs.dockBadges) { Named("Unread badges", "The red numbers from the Dock, such as unread mail. Reading them needs the Accessibility permission.") }
                 if prefs.dockBadges && !hasAccessibility {
                     Text("Badges need the Accessibility permission, under General.")
                         .font(.caption).foregroundStyle(.orange)
@@ -383,16 +441,20 @@ struct SettingsView: View {
     private var screenOptions: some View {
         Form {
             Section {
-                Toggle("Show an island at the top of the screen", isOn: $prefs.screenIsland)
+                Toggle("Show the screen island", isOn: $prefs.screenIsland)
             }
-            Section {
-                Toggle("Show the name banner when nothing is playing", isOn: $prefs.screenBanner)
-                Toggle("Open it when the pointer touches it", isOn: $prefs.screenHover)
-                Toggle("Keep a thin strip there when nothing is happening", isOn: $prefs.screenIdle)
-                Toggle("Show the title briefly when the track changes", isOn: $prefs.screenTrackPeek)
-                Toggle("File shelf: drag files to the island to park them", isOn: $prefs.shelf)
-                Toggle("Glow behind the album art", isOn: $prefs.screenGlow)
-                Toggle("Show it over full-screen apps", isOn: $prefs.screenFullScreen)
+            Section("Opening") {
+                Toggle(isOn: $prefs.screenHover) { Named("Open on hover", "The island opens as soon as the pointer reaches it. When this is off, click it.") }
+                Toggle(isOn: $prefs.screenIdle) { Named("Keep a thin strip when idle", "Marks where the island is while nothing is going on. When this is off, the island only appears with music, a timer or a message.") }
+                Toggle("Show over full-screen apps", isOn: $prefs.screenFullScreen)
+            }
+            .disabled(!prefs.screenIsland)
+            Section("Contents") {
+                Toggle(isOn: $prefs.screenBanner) { Named("Name banner when nothing plays", "When this is off, the time and date show instead.") }
+                Toggle(isOn: $prefs.screenTrackPeek) { Named("Announce new tracks", "Shows the title for a moment when the song changes.") }
+                Toggle("Glow behind the album cover", isOn: $prefs.screenGlow)
+                Toggle(isOn: $prefs.shelf) { Named("File shelf and AirDrop", "Drag a file towards the top of the screen. Drop it on the shelf to keep it at hand, or on the AirDrop box to send it. Nothing is copied or moved.") }
+                if !SystemTouchBar.isAvailable { focusTimer }
             }
             .disabled(!prefs.screenIsland)
         }

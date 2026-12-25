@@ -24,6 +24,7 @@ class BarButton: NSButton {
     var tap: () -> Void = {}
     var hold: (() -> HoldContent?)?
     var swipe: ((_ distance: CGFloat) -> Void)?
+    var iconColor: NSColor?                  // for a coloured icon; see `dress`
     var slidesAtOnce = false                 // sliding opens the slider without waiting
 
     init() {
@@ -35,6 +36,19 @@ class BarButton: NSButton {
         addGestureRecognizer(TouchTracker(for: self))
     }
     required init?(coder: NSCoder) { nil }
+
+    /// Its colours from the settings. Call it before the icon is shown.
+    func dress(as widget: Widget?) {
+        let colors = Prefs.shared.colors
+        iconColor = colors == .icons ? widget?.color : nil
+        bezelColor = Self.face(widget)
+    }
+
+    /// The button itself: the theme's colour, or the widget's own, dark enough for white text.
+    static func face(_ widget: Widget?) -> NSColor? {
+        guard Prefs.shared.colors == .buttons, let widget else { return Themes.shared.current.button }
+        return widget.color.blended(withFraction: 0.42, of: .black)
+    }
 
     override func accessibilityPerformPress() -> Bool { tap(); return true }
 

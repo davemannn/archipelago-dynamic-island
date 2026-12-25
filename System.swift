@@ -17,7 +17,7 @@ enum Web {
 // MARK: - Volume
 
 enum Volume {
-    private static func address(_ selector: AudioObjectPropertySelector,
+    fileprivate static func address(_ selector: AudioObjectPropertySelector,
                                 _ scope: AudioObjectPropertyScope = kAudioDevicePropertyScopeOutput)
         -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: selector, mScope: scope,
@@ -67,6 +67,72 @@ enum Volume {
             AudioObjectSetPropertyData(device, &place, 0, nil,
                                        UInt32(MemoryLayout<UInt32>.size), &value)
         }
+    }
+}
+
+// MARK: - Where sound goes
+
+struct SoundOutput: Identifiable, Equatable {
+    let id: AudioObjectID
+    let name: String
+    let symbol: String
+
+    private static let system = AudioObjectID(kAudioObjectSystemObject)
+
+    private static func number(_ id: AudioObjectID, _ selector: AudioObjectPropertySelector,
+                               _ scope: AudioObjectPropertyScope) -> UInt32? {
+        var value: UInt32 = 0, size = UInt32(MemoryLayout<UInt32>.size)
+        var place = Volume.address(selector, scope)
+        return AudioObjectGetPropertyData(id, &place, 0, nil, &size, &value) == noErr ? value : nil
+    }
+
+    private init?(_ id: AudioObjectID) {
+        // The same test macOS uses for its own list of outputs.
+        guard Self.number(id, kAudioDevicePropertyDeviceCanBeDefaultDevice, kAudioDevicePropertyScopeOutput) == 1 else { return nil }
+        var name: Unmanaged<CFString>?, size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var place = Volume.address(kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal)
+        guard AudioObjectGetPropertyData(id, &place, 0, nil, &size, &name) == noErr,
+              let name = name?.takeRetainedValue() as String? else { return nil }
+        self.id = id
+        self.name = name
+        let lower = name.lowercased()
+        switch Self.number(id, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal) {
+        case kAudioDeviceTransportTypeBuiltIn:
+            let plug: UInt32 = 0x6864706E                    // "hdpn", something is in the headphone socket
+            let isPlugged = Self.number(id, kAudioDevicePropertyDataSource, kAudioDevicePropertyScopeOutput) == plug
+            symbol = isPlugged || lower.contains("headphone") ? "headphones" : "hifispeaker.fill"
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE:
+            symbol = lower.contains("airpods max") ? "airpodsmax" : lower.contains("airpods pro") ? "airpodspro"
+                : lower.contains("airpods") ? "airpods" : lower.contains("speaker") ? "hifispeaker.2.fill" : "headphones"
+        case kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeDisplayPort: symbol = "tv"
+        case kAudioDeviceTransportTypeAirPlay: symbol = "airplayaudio"
+        default: symbol = "hifispeaker.2.fill"
+        }
+    }
+
+    static var all: [SoundOutput] {
+        var place = Volume.address(kAudioHardwarePropertyDevices, kAudioObjectPropertyScopeGlobal), size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(system, &place, 0, nil, &size) == noErr else { return [] }
+        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(system, &place, 0, nil, &size, &ids) == noErr else { return [] }
+        return ids.compactMap(SoundOutput.init)
+    }
+
+    static var current: SoundOutput? {
+        number(system, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal).flatMap(SoundOutput.init)
+    }
+
+    /// Sends the sound here. False if macOS refused.
+    @discardableResult func use() -> Bool {
+        var id = self.id
+        var place = Volume.address(kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal)
+        return AudioObjectSetPropertyData(Self.system, &place, 0, nil, UInt32(MemoryLayout<AudioObjectID>.size), &id) == noErr
+    }
+
+    /// macOS calls back when the output changes, so nothing polls.
+    static func watch(_ changed: @escaping @MainActor () -> Void) {
+        var place = Volume.address(kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal)
+        AudioObjectAddPropertyListenerBlock(system, &place, .main) { _, _ in MainActor.assumeIsolated { changed() } }
     }
 }
 

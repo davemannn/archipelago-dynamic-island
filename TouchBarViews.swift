@@ -43,9 +43,10 @@ final class MediaView: NSStackView {
     func update() {
         let music = NowPlaying.shared, prefs = Prefs.shared
         widthLimit.constant = CGFloat(prefs.mediaWidth)
+        button.dress(as: .media)
         if music.player == nil {
             Icons.noMusic.show(on: button, text: "Nothing playing")
-            button.bezelColor = Themes.shared.current.button
+            button.bezelColor = BarButton.face(.media)
         } else {
             (music.isPlaying ? Icons.pause : Icons.play).show(on: button, text: music.line)
             if prefs.showArt, let art = music.art {
@@ -57,8 +58,7 @@ final class MediaView: NSStackView {
                 button.imagePosition = .imageLeading
             }
             button.bezelColor = prefs.tintFromArt
-                ? music.tint?.blended(withFraction: 0.55, of: .black)
-                    ?? Themes.shared.current.button : Themes.shared.current.button
+                ? music.tint?.blended(withFraction: 0.55, of: .black) ?? BarButton.face(.media) : BarButton.face(.media)
         }
         bars.color = prefs.tintFromArt ? music.tint ?? .white : .white
         bars.isMoving = music.isPlaying
@@ -232,7 +232,7 @@ final class StatusView: NSStackView {
         percent.isHidden = battery.isHidden
         if let state {
             battery.image = Icons.battery(state).image
-            percent.stringValue = "\(state.percent)%"
+            percent.stringValue = SystemStats.pad("\(state.percent)%", to: 4)
         }
     }
 }
@@ -249,8 +249,8 @@ final class LevelButton: BarButton {
         self.kind = kind
         super.init()
         let icon = kind == .brightness ? Icons.brightness : Icons.volume
+        dress(as: .controls)
         icon.show(on: self)
-        bezelColor = Themes.shared.current.button
         self.tap = { tap(kind) }
         slidesAtOnce = true
         hold = {

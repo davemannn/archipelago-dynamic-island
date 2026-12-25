@@ -34,7 +34,7 @@ struct TouchBarPreview: View {
                     BarKey(width: 48) { Text("esc") }
                     row(Self.split(prefs.slots, available: prefs.available).shown)
                     if !prefs.widgets(in: .more).isEmpty { BarKey(width: 44) { Image(systemName: "ellipsis") } }
-                    Spacer(minLength: 0)
+                    if prefs.lines { LinesPicture().frame(minWidth: 0, maxWidth: .infinity).clipped() } else { Spacer(minLength: 0) }
                 case .more:
                     BarKey(width: 44) { Image(systemName: "chevron.left") }
                     Color.clear.overlay(alignment: .leading) { HStack(spacing: 8) { row(prefs.widgets(in: .more)) }.fixedSize() }
@@ -156,11 +156,17 @@ struct WidgetPicture: View {
     var body: some View { item(widget) }
 
     private func key<V: View>(_ width: CGFloat, _ color: Color? = nil, @ViewBuilder _ content: @escaping () -> V) -> some View {
-        BarKey(width: width, color: color, content: content)
+        BarKey(width: width, color: color ?? face, content: content)
+    }
+
+    private var face: Color { Color(nsColor: BarButton.face(widget) ?? NSColor(white: 0.21, alpha: 1)) }
+
+    private func icon(_ symbol: String) -> some View {
+        Image(systemName: symbol).foregroundStyle(prefs.colors == .icons ? Color(nsColor: widget.color) : .white)
     }
 
     private func labelled(_ symbol: String, _ text: String) -> some View {
-        HStack(spacing: 7) { Image(systemName: symbol); Text(text).monospacedDigit() }
+        HStack(spacing: 7) { icon(symbol); Text(text).monospacedDigit() }
     }
 
     @ViewBuilder private func item(_ widget: Widget) -> some View {
@@ -175,7 +181,7 @@ struct WidgetPicture: View {
                         RoundedRectangle(cornerRadius: 5).frame(width: 24, height: 24)
                             .foregroundStyle(LinearGradient(colors: [.orange, .pink, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
                     } else {
-                        Image(systemName: "music.note")
+                        icon("music.note")
                     }
                     Text(usesSample ? "Sample song · Artist" : music.player == nil ? "Nothing playing" : music.line).truncationMode(.tail)
                     Spacer(minLength: 0)
@@ -190,16 +196,16 @@ struct WidgetPicture: View {
             }
             .frame(width: widget.width)
         case .timer: key(widget.width) { labelled("timer", "\(prefs.focusMinutes)m") }
-        case .memory: key(widget.width, Color(red: 0.13, green: 0.43, blue: 0.18)) { labelled("cpu", systemText) }
+        case .memory: key(widget.width, Color(nsColor: stats.color.blended(withFraction: 0.45, of: .black) ?? .systemGreen)) { labelled("cpu", stats.buttonText) }
         case .shelf: key(widget.width) { labelled("tray", "\(Shelf.shared.items.count)") }
         case .battery: key(widget.width) { labelled("battery.75", "\(Live.shared.battery?.percent ?? 100)%") }
-        case .awake: key(widget.width) { labelled("cup.and.saucer", "Awake off") }
+        case .awake: key(widget.width) { labelled("cup.and.saucer", "Keep awake") }
         case .calendar: key(widget.width) { labelled("calendar", Live.shared.nextEvent ?? "Next event") }
         case .weather: key(widget.width) { labelled("cloud.sun.fill", Weather.shared.temperature.map { "\($0)°" } ?? "–°") }
         case .controls:
             HStack(spacing: 8) {
-                key(44) { Image(systemName: "sun.max") }
-                key(44) { Image(systemName: "speaker.wave.2.fill") }
+                key(44) { icon("sun.max") }
+                key(44) { icon("speaker.wave.2.fill") }
             }
         case .status:
             HStack(spacing: 8) {
@@ -216,26 +222,14 @@ struct WidgetPicture: View {
             DockPicture(limit: 8)
             .frame(width: widget.width, alignment: .leading).clipped()
         case .custom: if let button = widget.custom { CustomPicture(button: button) }
-        default: key(widget.width) { Image(systemName: widget.symbol) }
+        case .output: key(widget.width) { icon(SoundOutput.current?.symbol ?? widget.symbol) }
+        default: key(widget.width) { icon(widget.symbol) }
         }
     }
 
     private var tint: Color {
-        guard prefs.tintFromArt, let color = artColor?.blended(withFraction: 0.55, of: .black) else { return .barGrey }
+        guard prefs.tintFromArt, let color = artColor?.blended(withFraction: 0.55, of: .black) else { return face }
         return Color(nsColor: color)
-    }
-
-    private var systemText: String {
-        let cpu = "\(Int((stats.cpu * 100).rounded()))%"
-        let ram = prefs.showSwap && stats.memory.swapGB >= 0.1
-            ? String(format: "%.1f+%.1f GB", stats.memory.usedGB, stats.memory.swapGB)
-            : String(format: "%.1f GB", stats.memory.usedGB)
-        switch prefs.systemShows {
-        case "cpu": return cpu
-        case "memory": return ram
-        case "heat": return stats.temperature.map { "\(Int($0.rounded()))°C" } ?? cpu
-        default: return cpu + "  " + ram
-        }
     }
 }
 

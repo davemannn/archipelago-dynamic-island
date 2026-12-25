@@ -17,6 +17,7 @@ final class SystemStats: ObservableObject {
     private var lastTotal: [Double] = []
     private var lastCores: [[Double]] = []
     private lazy var sensors = Sensors()
+    private(set) lazy var hasSensor = sensors?.temperature() != nil
 
     static let totalGB = Double(ProcessInfo.processInfo.physicalMemory) / 1_073_741_824
 
@@ -137,6 +138,77 @@ private final class Sensors {
         case "flt ": return Double(bytes.withUnsafeBytes { $0.loadUnaligned(as: Float.self) })
         default: return nil
         }
+    }
+}
+
+// MARK: - Text
+
+/// Readings always take the same room, so nothing beside them moves when a value changes.
+extension SystemStats {
+    enum Shows: String, CaseIterable, Identifiable {
+        case everything = "all", both, cpu, memory, heat
+        var id: String { rawValue }
+        var name: String {
+            switch self {
+            case .everything: return "CPU + memory + temperature"
+            case .both: return "CPU + memory"
+            case .cpu: return "CPU"
+            case .memory: return "Memory"
+            case .heat: return "Temperature"
+            }
+        }
+        var shortName: String { self == .everything ? "All three" : name }
+        var hasHeat: Bool { self == .everything || self == .heat }
+        /// Leaves out the temperature on a Mac whose sensor can't be read.
+        @MainActor static var offered: [Shows] { allCases.filter { SystemStats.shared.hasSensor || !$0.hasHeat } }
+    }
+
+    static let font = NSFont.monospacedDigitSystemFont(ofSize: 15, weight: .regular)
+
+    /// Fills up with spaces that are exactly as wide as a digit.
+    static func pad(_ text: String, to length: Int) -> String {
+        String(repeating: "\u{2007}", count: max(0, length - text.count)) + text
+    }
+
+    static func percent(_ value: Double) -> String { pad("\(Int((value * 100).rounded()))%", to: 4) }
+
+    var cpuText: String { Self.percent(cpu) }
+    var memoryText: String {
+        usedText + (Prefs.shared.showSwap ? String(format: "+%.1f", memory.swapGB) : "") + " GB"
+    }
+    var usedText: String { Self.pad(String(format: "%.1f", memory.usedGB), to: Self.totalGB >= 10 ? 4 : 3) }
+    var heatText: String? { temperature.map { Self.pad("\(Int($0.rounded()))°C", to: 5) } }
+
+    /// What the system button says.
+    var buttonText: String {
+        switch Prefs.shared.systemShows {
+        case .cpu: return cpuText
+        case .memory: return memoryText
+        case .heat: return heatText ?? cpuText
+        case .both: return cpuText + "  " + memoryText
+        case .everything: return [cpuText, memoryText, heatText].compactMap { $0 }.joined(separator: "  ")
+        }
+    }
+
+    /// Room for the longest text the system button can show, with its icon.
+    static var buttonWidth: CGFloat {
+        let ram = (totalGB >= 10 ? "00.0" : "0.0") + (Prefs.shared.showSwap ? "+0.0" : "") + " GB"
+        let longest: String
+        switch Prefs.shared.systemShows {
+        case .cpu: longest = "100%"
+        case .memory: longest = ram
+        case .heat: longest = "100°C"
+        case .both: longest = "100%  " + ram
+        case .everything: longest = "100%  " + ram + (shared.hasSensor ? "  100°C" : "")
+        }
+        return ((longest as NSString).size(withAttributes: [.font: font]).width + 48).rounded(.up)
+    }
+
+    /// Green, orange or red, by the worst of what is shown.
+    var color: NSColor {
+        let heat = Prefs.shared.systemShows.hasHeat ? temperature ?? 0 : 0
+        return memory.pressure == 4 || cpu > 0.85 || heat > 95 ? .systemRed
+            : memory.pressure == 2 || cpu > 0.6 || heat > 85 ? .systemOrange : .systemGreen
     }
 }
 
