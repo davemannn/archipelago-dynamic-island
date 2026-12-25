@@ -278,11 +278,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     private var statusItem: NSStatusItem!
     private var trayItem: NSCustomTouchBarItem!
-    private var mainBar = NSTouchBar()
-    private var pageBar: NSTouchBar?     // the page on top of the main one, when one is open
-    private var pageItems: [NSTouchBarItem.Identifier] = []
-    private var mainVisibility: NSKeyValueObservation?
-    private var pageVisibility: NSKeyValueObservation?
+    // One bar stays open while its buttons change. Closing it to open another would let the
+    // front app's own Touch Bar show through for a moment.
+    private var bar: NSTouchBar?
+    private var barIsFullWidth = false
+    private var barVisibility: NSKeyValueObservation?
+    private var page: [NSTouchBarItem.Identifier]?     // nil on the main page
+    private var showCount = 0
+    private var isBarOpen: Bool { bar?.isVisible == true }
     private let screenIsland = ScreenIsland()
 
     private let trayButton = NSButton(title: "", target: nil, action: nil)
@@ -300,7 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private weak var statusView: StatusView?
     private weak var systemPage: SystemPage?
     private let saver = Saver()
-    private var pageBeforeSaver: (items: [NSTouchBarItem.Identifier], wasOpen: Bool, wasPage: Bool)?
+    private var pageBeforeSaver: (items: [NSTouchBarItem.Identifier]?, wasOpen: Bool)?
     private var awakeEnd: Timer?
 
     private var stats: SystemStats { .shared }
@@ -347,7 +350,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         saver.start = { [weak self] in self?.startSaver() }
         saver.stop = { [weak self] in self?.stopSaver() }
         Live.shared.previewSaver = { [weak self] in self?.saver.preview() }
-        buildMainBar()
         connectScreenIsland()
         NowPlaying.shared.onChange = { [weak self] isNew in self?.musicChanged(isNew) }
         NowPlaying.shared.start()
@@ -459,34 +461,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     private func rebuild() {
         // The banner follows its own settings, so leave it running.
-        if saver.isRunning || (pageBar?.isVisible == true && pageItems == [ID.banner]) { return }
-        // Swap in a rebuilt bar, and keep the island open if it was.
-        let wasOpen = mainBar.isVisible || pageBar?.isVisible == true
-        if wasOpen {
-            if let pageBar { SystemTouchBar.dismiss(pageBar) }
-            SystemTouchBar.dismiss(mainBar)
-        }
-        pageBar = nil
-        buildMainBar()
+        if saver.isRunning || (isBarOpen && page == [ID.banner]) { return }
         refresh()
-        if wasOpen { openIsland() }
+        if isBarOpen { showMain(animated: false) }
     }
 
     // MARK: Touch Bar contents
 
-    private func buildMainBar() {
+    private var mainItems: [NSTouchBarItem.Identifier] {
         let prefs = Prefs.shared
-        let bar = NSTouchBar()
-        bar.delegate = self
-        bar.defaultItemIdentifiers = [ID.esc] + prefs.widgets(in: .main).map(ID.widget)
+        return [ID.esc] + prefs.widgets(in: .main).map(ID.widget)
             + (prefs.widgets(in: .more).isEmpty ? [] : [ID.more])
-        mainBar = bar
-        mainVisibility = watchVisibility(of: bar)
     }
 
     func touchBar(_ touchBar: NSTouchBar,
                   makeItemForIdentifier identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem? {
         let item = NSCustomTouchBarItem(identifier: identifier)
+        // Each showing has its own number at the end, so nothing old is reused. See `show`.
+        let identifier = NSTouchBarItem.Identifier(
+            String(identifier.rawValue.prefix { $0 != "#" }))
         switch identifier {
         case ID.esc:
             let button = BarButton()
@@ -697,17 +690,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     // MARK: Opening and closing
 
-    @objc private func openIsland() {
-        if let pageBar { SystemTouchBar.dismiss(pageBar) }
-        pageBar = nil
+    @objc private func openIsland() { showMain(animated: true) }
+
+    private func showMain(animated: Bool) {
+        page = nil
         dockView?.reload()
-        SystemTouchBar.present(mainBar, fullWidth: Prefs.shared.fullWidth)
-        slideIn(mainBar, from: -16)
+        show(mainItems, fullWidth: Prefs.shared.fullWidth, from: animated ? -16 : nil)
     }
 
-    /// The items arrive one after another, from the side the page comes from.
-    private func slideIn(_ bar: NSTouchBar, from distance: CGFloat) {
-        for (index, id) in bar.itemIdentifiers.enumerated() {
+    /// Puts these items on the Touch Bar, sliding in from one side.
+    private func show(_ items: [NSTouchBarItem.Identifier], fullWidth: Bool, from distance: CGFloat?) {
+        HoldPopup.current?.close()
+        showCount += 1
+        let ids = items.map { NSTouchBarItem.Identifier($0.rawValue + "#\(showCount)") }
+        if let bar, bar.isVisible, barIsFullWidth == fullWidth {
+            bar.defaultItemIdentifiers = ids
+        } else {
+            // The width is fixed once a bar is open, so this needs another one. It goes on top
+            // first, and only then does the old one leave.
+            let old = bar, new = NSTouchBar()
+            new.delegate = self
+            new.defaultItemIdentifiers = ids
+            bar = new
+            barIsFullWidth = fullWidth
+            barVisibility = watchVisibility(of: new)
+            SystemTouchBar.present(new, fullWidth: fullWidth)
+            if let old, old.isVisible {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { SystemTouchBar.dismiss(old) }
+            }
+        }
+        guard let bar, let distance else { return }
+        // The items arrive one after another, from the side the page comes from.
+        for (index, id) in ids.enumerated() {
             if let view = bar.item(forIdentifier: id)?.view {
                 Motion.enter(view, from: distance, delay: min(Double(index) * 0.01, 0.05))
             }
@@ -717,8 +731,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     // MARK: Screen saver
 
     private func startSaver() {
-        let isPage = pageBar?.isVisible == true
-        pageBeforeSaver = (pageItems, mainBar.isVisible || isPage, isPage)
+        pageBeforeSaver = (page, isBarOpen)
         openPage([ID.saver], fullWidth: true, back: false)
     }
 
@@ -726,22 +739,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private func stopSaver() {
         let before = pageBeforeSaver
         pageBeforeSaver = nil
-        if before?.wasPage == true, let items = before?.items, items != [ID.saver] {
-            openPage(items, fullWidth: items == [ID.banner])
-        } else if before?.wasOpen == true {
-            openIsland()
-        } else if let pageBar {
-            SystemTouchBar.dismiss(pageBar)
-            self.pageBar = nil
+        if before?.wasOpen == true {
+            if let items = before?.items, items != [ID.saver] {
+                openPage(items, fullWidth: items == [ID.banner])
+            } else {
+                openIsland()
+            }
+        } else if let bar {
+            SystemTouchBar.dismiss(bar)
+            self.bar = nil
         }
     }
 
-    /// Brings the Control Strip button back whenever the island or a page closes.
+    /// Brings the Control Strip button back whenever the island closes.
     private func watchVisibility(of bar: NSTouchBar) -> NSKeyValueObservation {
         bar.observe(\.isVisible) { [weak self] _, _ in
             DispatchQueue.main.async {
-                guard let self, !self.mainBar.isVisible, self.pageBar?.isVisible != true
-                else { return }
+                guard let self, !self.isBarOpen else { return }
                 SystemTouchBar.showInControlStrip()
             }
         }
@@ -749,15 +763,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     private func openPage(_ items: [NSTouchBarItem.Identifier], fullWidth: Bool = false,
                           back: Bool = true) {
-        pageItems = items
-        let bar = NSTouchBar()
-        bar.delegate = self
-        bar.defaultItemIdentifiers = (back ? [ID.back] : []) + items
-        SystemTouchBar.dismiss(pageBar ?? mainBar)
-        pageBar = bar
-        pageVisibility = watchVisibility(of: bar)
-        SystemTouchBar.present(bar, fullWidth: fullWidth || Prefs.shared.fullWidth)
-        slideIn(bar, from: 22)
+        page = items
+        show((back ? [ID.back] : []) + items, fullWidth: fullWidth || Prefs.shared.fullWidth, from: 22)
     }
 
     @objc private func closePage() { openIsland() }
@@ -788,7 +795,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private func shelfChanged() {
         updateShelfLabel()
         screenIsland.update()
-        if pageBar?.isVisible == true, pageItems.contains(ID.shelf) { openShelf() }
+        if isBarOpen, page?.contains(ID.shelf) == true { openShelf() }
     }
 
     private func makeShelfList() -> NSView {
