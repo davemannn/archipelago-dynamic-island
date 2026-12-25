@@ -191,7 +191,7 @@ struct GuideView: View {
         case .fun:
             LinesPicture().frame(height: 40).padding(8).background(RoundedRectangle(cornerRadius: 8).fill(.black))
             Text("Type something, or drag across the lines.").font(.caption).foregroundStyle(.secondary)
-            tip("waveform.path", "Live lines", "They fill the empty end of the main page. They move when you type and while music plays, and you can strum them with a finger. They notice that a key went down, never which one.")
+            tip("waveform.path", "Live lines", "They fill the empty end of the main page. They follow the song that plays and the keys you press, and you can play with them with a finger. They notice that a key went down, never which one.")
             tip("paintbrush.pointed.fill", "Name banner", "Your name across the whole Touch Bar. It also takes over as a screen saver when you stop for a while.")
             HStack {
                 Button("Live lines settings") { SettingsWindow.show(.lines) }
@@ -202,6 +202,9 @@ struct GuideView: View {
                 tip("accessibility", "Accessibility", hasBar ? "For the esc button, unread badges on the Dock and lines that move when you type." : "Not needed on this Mac, which has no Touch Bar.")
                 Spacer()
                 if hasBar { AccessibilityStatus(isAllowed: $hasAccessibility) }
+            }
+            if hasBar && Beat.isPossible {
+                tip("waveform", "System Audio Recording", "Lets the live lines follow the beat of your music. The sound is never saved or sent. macOS may show a small sign that sound is being recorded while they listen.")
             }
             tip("calendar", "Calendars", "For your next event. macOS asks when you first tap that button.")
             tip("music.note", "Automation", "macOS may ask before \(appName) controls Music or Spotify.")

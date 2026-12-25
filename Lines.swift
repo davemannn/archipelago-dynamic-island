@@ -1,38 +1,60 @@
-// Lines that fill the empty end of the Touch Bar. They move when you type, while music plays, and
-// under a finger. Core Animation does all the moving, so the app itself does nothing per frame.
+// Lines that fill the empty end of the Touch Bar. They follow the song that plays, the keys you
+// press and a finger. Core Animation moves them; the app only tells it how loud the song is.
 import AppKit
 import Combine
 import SwiftUI
 
 enum LineStyle: String, CaseIterable, Identifiable {
-    case waves, strings, pulse
+    case siri, glow, waves, strings, pulse
     var id: String { rawValue }
-    var name: String { self == .waves ? "Waves" : self == .strings ? "Strings" : "Heartbeat" }
-    var help: String {
+    var name: String {
         switch self {
-        case .waves: return "The faster you type, the higher they rise."
-        case .strings: return "Every key plucks a string. Slide a finger across to strum."
-        case .pulse: return "Every key sends a beat along the line."
+        case .siri: return "Siri"
+        case .glow: return "Glow"
+        case .waves: return "Waves"
+        case .strings: return "Strings"
+        case .pulse: return "Heartbeat"
         }
     }
+    var help: String {
+        switch self {
+        case .siri: return "Lights swell around a line, each with its own part of the song."
+        case .glow: return "Soft colours flow into each other and light up on the beat."
+        case .waves: return "They rise with the song, and with every key."
+        case .strings: return "The beat plucks them. So do keys, and a finger across them."
+        case .pulse: return "Every beat and every key travels along the line."
+        }
+    }
+    var hasLights: Bool { self == .siri || self == .glow }
 }
 
 enum LinePaint: String, CaseIterable, Identifiable {
-    case neon, theme, art
+    case intelligence, neon, theme, art
     var id: String { rawValue }
-    var name: String { self == .neon ? "Neon" : self == .theme ? "Theme" : "Album art" }
+    var name: String {
+        switch self {
+        case .intelligence: return "Intelligence"
+        case .neon: return "Neon"
+        case .theme: return "Theme"
+        case .art: return "Album cover"
+        }
+    }
+
+    private static func rgb(_ hex: Int) -> NSColor {
+        NSColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
+    }
 
     @MainActor var colors: [NSColor] {
-        let neon = [NSColor(srgbRed: 0, green: 0.90, blue: 1, alpha: 1), NSColor(srgbRed: 1, green: 0.17, blue: 0.84, alpha: 1),
-                    NSColor(srgbRed: 0.99, green: 0.93, blue: 0.04, alpha: 1), NSColor(srgbRed: 0.55, green: 0.38, blue: 1, alpha: 1)]
         let base: NSColor?
         switch self {
-        case .neon: base = nil
+        case .neon: return [0x00E6FF, 0xFF2BD6, 0xFCEE0A, 0x8C61FF].map(Self.rgb)
+        case .intelligence: base = nil
         case .theme: base = Themes.shared.current.accent
         case .art: base = NowPlaying.shared.tint
         }
-        guard let base else { return neon }
-        return [(0, 0), (0.45, 0), (0.75, 0), (0, 0.35)].map { white, black in
+        // Blue, violet, pink, orange, and back round through lilac and sky.
+        guard let base else { return [0x2F7BFF, 0xA44CFF, 0xFF3F8E, 0xFF8A3D, 0xC86BFF, 0x35C8FF].map(Self.rgb) }
+        return [(0, 0), (0.45, 0), (0.7, 0), (0, 0.25)].map { white, black in
             (base.blended(withFraction: white, of: .white) ?? base).blended(withFraction: black, of: .black) ?? base
         }
     }
@@ -40,41 +62,64 @@ enum LinePaint: String, CaseIterable, Identifiable {
 
 @MainActor
 final class LinesView: NSView {
-    // A holder stretches its line when something happens; the line inside drifts and moves to music.
-    private let holders = (0..<4).map { _ in CALayer() }
+    /// What moves them at the moment: nothing, a made-up sway, or the song itself.
+    private enum Drive { case none, sway, song }
+
+    // A holder stretches with the sound. What is in it drifts, and sways when the song can't be heard.
+    private let holders = (0..<6).map { _ in CALayer() }
     private let lines = (0..<4).map { _ in CAShapeLayer() }
+    private let lights = (0..<6).map { _ in CALayer() }
+    private let core = CAGradientLayer()             // the bright line in the middle of the lights
+    private let coreHolder = CALayer()
     private let fade = CAGradientLayer()
-    private var style = LineStyle.waves
+    private var style = LineStyle.siri
+    private var colors: [NSColor] = []
     private var monitors: [Any] = []
     private var music: AnyCancellable?
     private var calm: DispatchWorkItem?
-    private var isLively = false             // the music is moving them
+    private var drive = Drive.none
+    private var songCheck: Timer?
+    private var isDozing = false
     private var drawnFor = CGSize.zero
     private var next = 0
     private var lastPluck = 0.0
     private var lastX: CGFloat = 0
+    private var plucked = [Double](repeating: 0, count: 6)      // what keys and fingers add while the song plays
 
     private static let lengths: [CGFloat] = [150, 110, 190, 130]      // of one wave
     private static let sways: [[Double]] = [
         [0.5, 1.5, 0.7, 1.8, 0.4, 1.3, 0.5], [1.4, 0.5, 1.7, 0.8, 1.5, 0.3, 1.4],
         [0.8, 1.7, 0.4, 1.2, 0.9, 1.8, 0.8], [1.6, 0.6, 1.2, 0.4, 1.8, 0.8, 1.6],
     ]
-    private static let rest: CGFloat = 0.32
+    // The lights: where they are, how wide, and which part of the song they follow. Bass in the middle.
+    private static let places: [CGFloat] = [0.50, 0.33, 0.67, 0.20, 0.80, 0.52]
+    private static let widths: [CGFloat] = [0.60, 0.44, 0.44, 0.36, 0.36, 0.30]
+    private static let bands = [0, 1, 0, 2, 1, 2]
 
     init() {
         super.init(frame: .zero)
         wantsLayer = true
         allowedTouchTypes = [.direct]
-        for (holder, line) in zip(holders, lines) {
-            line.fillColor = nil
-            line.lineCap = .round
-            line.lineJoin = .round
-            line.opacity = 0.9
-            holder.addSublayer(line)
+        for (index, holder) in holders.enumerated() {
+            if index < lines.count {
+                let line = lines[index]
+                line.fillColor = nil
+                line.lineCap = .round
+                line.lineJoin = .round
+                line.opacity = 0.95
+                holder.addSublayer(line)
+            }
+            holder.addSublayer(lights[index])
+            holder.compositingFilter = "plusL"           // light adds up where they overlap
             layer?.addSublayer(holder)
         }
+        core.startPoint = CGPoint(x: 0, y: 0.5)
+        core.endPoint = CGPoint(x: 1, y: 0.5)
+        coreHolder.addSublayer(core)
+        coreHolder.compositingFilter = "plusL"
+        layer?.addSublayer(coreHolder)
         fade.colors = [NSColor.clear, .black, .black, .clear].map(\.cgColor)
-        fade.locations = [0, 0.08, 0.92, 1]
+        fade.locations = [0, 0.1, 0.9, 1]
         fade.startPoint = CGPoint(x: 0, y: 0.5)
         fade.endPoint = CGPoint(x: 1, y: 0.5)
         layer?.mask = fade
@@ -92,6 +137,7 @@ final class LinesView: NSView {
         monitors = []
         music = nil
         calm?.cancel()
+        setDrive(.none)
         guard window != nil else { return }
         if Prefs.shared.linesTyping {
             // Only that a key went down matters. Which one is never looked at.
@@ -135,28 +181,113 @@ final class LinesView: NSView {
         guard window != nil, bounds.width > 1, bounds.size != drawnFor else { return }
         drawnFor = bounds.size
         style = Prefs.shared.linesStyle
+        setDrive(.none)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         fade.frame = bounds
-        for (index, line) in lines.enumerated() {
+        for (index, holder) in holders.enumerated() {
+            holder.removeAllAnimations()
+            holder.transform = CATransform3DMakeScale(1, rest, 1)
+            let isString = style == .strings
+            holder.position = CGPoint(x: 0, y: isString ? bounds.height * (0.2 + 0.2 * CGFloat(index)) : bounds.midY)
+            lights[index].isHidden = !style.hasLights
+            lights[index].removeAllAnimations()
+            // The glow is larger than the bar, so no edge ever shows.
+            let size = CGSize(width: bounds.width * Self.widths[index] * (style == .glow ? 1.25 : 1),
+                              height: bounds.height * (style == .glow ? 1.9 : 1))
+            lights[index].bounds = CGRect(origin: .zero, size: size)
+            lights[index].position = CGPoint(x: bounds.width * Self.places[index], y: 0)
+            guard index < lines.count else { continue }
+            let line = lines[index]
+            line.isHidden = style.hasLights
             line.removeAllAnimations()
-            holders[index].removeAllAnimations()
             line.position = .zero
             line.lineWidth = style == .waves ? 2.4 : 1.6      // flat waves are drawn thinner too
-            let y = style == .strings ? bounds.height * (0.2 + 0.2 * CGFloat(index)) : bounds.midY
-            holders[index].position = CGPoint(x: 0, y: y)
             switch style {
             case .waves: line.path = wave(index)
             case .strings: line.path = string(bend: 0, at: bounds.midX)
             case .pulse: line.path = beat(at: -60, height: 1)
+            case .siri, .glow: line.path = nil
             }
         }
+        coreHolder.isHidden = style != .siri
+        coreHolder.position = CGPoint(x: 0, y: bounds.midY)
+        coreHolder.opacity = 0.75
+        // Three times as long as the view, with the colours in it three times, so it can flow without a seam.
+        core.removeAllAnimations()
+        core.anchorPoint = CGPoint(x: 0, y: 0.5)
+        core.bounds = CGRect(x: 0, y: 0, width: bounds.width * 3, height: 1.4)
+        core.position = .zero
         CATransaction.commit()
-        isLively = false
+        colors = []
         follow()
     }
 
     private var unit: CGFloat { bounds.height / 30 }
+
+    /// How tall they are while nothing happens.
+    private var rest: CGFloat {
+        switch style {
+        case .siri: return 0.16
+        case .glow: return 0.55
+        case .waves: return 0.32
+        case .strings, .pulse: return 1
+        }
+    }
+
+    /// The colours, again only when they are different.
+    private func paint() {
+        let new = Prefs.shared.linesPaint.colors
+        guard new != colors else { return }
+        colors = new
+        let color = { (index: Int) in new[index % new.count] }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.4)
+        for (index, line) in lines.enumerated() { line.strokeColor = color(index).cgColor }
+        if style.hasLights {
+            for (index, light) in lights.enumerated() { light.contents = style == .siri ? Self.lobe(color(index)) : Self.cloud(color(index)) }
+        }
+        let bright = new.map { $0.blended(withFraction: 0.45, of: .white) ?? $0 }
+        core.colors = (bright + bright + bright + [bright[0]]).map(\.cgColor)
+        CATransaction.commit()
+    }
+
+    /// One of Siri's lights: pointed at both ends, round in the middle, the same above and below.
+    private static func lobe(_ color: NSColor) -> CGImage? {
+        picture(color, width: 160, height: 60) { x, y in
+            let edge = pow(1 - x * x, 2.4)                          // how high it reaches here
+            guard edge > 0.001 else { return 0 }
+            let depth = abs(y) / edge
+            let inside = 1 - min(1, max(0, (depth - 0.45) / 0.55))
+            return (0.30 + 0.55 * (1 - min(1, depth))) * inside * inside * (3 - 2 * inside)
+        }
+    }
+
+    private static func cloud(_ color: NSColor) -> CGImage? {
+        picture(color, width: 120, height: 60) { x, y in
+            let far = min(1, (x * x + y * y).squareRoot())
+            return 0.85 * pow(cos(far * .pi / 2), 2)
+        }
+    }
+
+    /// Draws a colour with an opacity that depends on the place, from -1 to 1 both ways.
+    private static func picture(_ color: NSColor, width: Int, height: Int, _ opacity: (Double, Double) -> Double) -> CGImage? {
+        guard let color = color.usingColorSpace(.sRGB), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let parts = [color.redComponent, color.greenComponent, color.blueComponent].map(Double.init)
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        for row in 0..<height {
+            for column in 0..<width {
+                let alpha = opacity((Double(column) + 0.5) / Double(width) * 2 - 1, (Double(row) + 0.5) / Double(height) * 2 - 1)
+                let at = (row * width + column) * 4
+                for part in 0..<3 { pixels[at + part] = UInt8(parts[part] * alpha * 255) }
+                pixels[at + 3] = UInt8(alpha * 255)
+            }
+        }
+        return pixels.withUnsafeMutableBytes { bytes in
+            CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                      space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
+        }
+    }
 
     /// Two waves longer than the view, so it can drift by one without showing its end.
     private func wave(_ index: Int) -> CGPath {
@@ -190,44 +321,52 @@ final class LinesView: NSView {
         return path
     }
 
-    // MARK: Movement
+    // MARK: Keys and fingers
 
     /// Something happened: a key, or a finger at `x`.
     func pluck(at x: CGFloat? = nil) {
         let now = CACurrentMediaTime()
         guard window != nil, drawnFor != .zero, now - lastPluck > 0.03 else { return }
         lastPluck = now
-        let index = next % lines.count
         next += 1
         if Motion.isReduced {
             let glow = CABasicAnimation(keyPath: "opacity")
             glow.fromValue = 0.4
             glow.duration = 0.3
-            lines[index].add(glow, forKey: "glow")
+            holders[next % lines.count].add(glow, forKey: "glow")
             return
         }
+        let place = x ?? .random(in: 0.12...0.88) * bounds.width
         switch style {
-        case .waves:
-            drift()
+        case .siri, .glow, .waves:
+            flow()
             for (index, holder) in holders.enumerated() {
-                let height = (holder.presentation()?.value(forKeyPath: "transform.scale.y") as? CGFloat) ?? base
-                let rise = CAKeyframeAnimation(keyPath: "transform.scale.y")
-                rise.values = [height, min(1, height + 0.16 + 0.05 * CGFloat(index)), base]
-                rise.keyTimes = [0, 0.07, 1]
-                rise.timingFunctions = [.init(name: .easeOut), .init(name: .easeOut)]
-                rise.duration = 1.7 + 0.2 * Double(index)
-                holder.add(rise, forKey: "rise")
+                // The lights closest to it rise most.
+                let away = style == .waves ? 0 : abs(place / bounds.width - Self.places[index])
+                let push = Double(max(0.15, 1 - away * 2.6)) * (style == .waves ? 0.2 : 0.42)
+                if drive == .song {
+                    plucked[index] = min(0.6, plucked[index] + push)
+                } else {
+                    rise(holder, by: CGFloat(push), lasting: 1.5 + 0.15 * Double(index))
+                }
             }
-            rest(after: 4)
+            stopFlowing(after: 4)
         case .strings:
-            let place = x ?? .random(in: 0.12...0.88) * bounds.width
-            vibrate(index, at: place, by: 7)
-            vibrate((index + 1) % lines.count, at: place, by: 3)
+            vibrate(next % lines.count, at: place, by: 7)
+            vibrate((next + 1) % lines.count, at: place, by: 3)
         case .pulse:
-            let start = x ?? -20
-            let move = travel(from: start)
-            lines[index].add(move, forKey: "beat")
+            lines[next % lines.count].add(travel(from: x ?? -20), forKey: "beat")
         }
+    }
+
+    private func rise(_ holder: CALayer, by push: CGFloat, lasting: Double) {
+        let height = (holder.presentation()?.value(forKeyPath: "transform.scale.y") as? CGFloat) ?? base
+        let rise = CAKeyframeAnimation(keyPath: "transform.scale.y")
+        rise.values = [height, min(1, height + push), base].map { NSNumber(value: Double($0)) }
+        rise.keyTimes = [0, 0.07, 1]
+        rise.timingFunctions = [.init(name: .easeOut), .init(name: .easeOut)]
+        rise.duration = lasting
+        holder.add(rise, forKey: "rise")
     }
 
     private func vibrate(_ index: Int, at x: CGFloat, by size: CGFloat) {
@@ -252,42 +391,118 @@ final class LinesView: NSView {
         return move
     }
 
-    private var base: CGFloat { isLively ? 0.55 : Self.rest }
+    // MARK: Music
 
-    /// Starts or stops moving to the music, and takes over its colours.
+    /// Starts or stops with the music, and takes over its colours.
     private func follow() {
-        guard drawnFor != .zero else { return }
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(0.4)
-        for (line, color) in zip(lines, Prefs.shared.linesPaint.colors) { line.strokeColor = color.cgColor }
-        CATransaction.commit()
-        let lively = NowPlaying.shared.isPlaying && Prefs.shared.linesMusic && !Motion.isReduced
-        if style == .waves && holders[0].transform.m22 == 1 { setBase() }       // just drawn
-        guard lively != isLively else { return }
-        isLively = lively
-        if lively { calm?.cancel() }
-        switch style {
-        case .waves:
-            setBase()
-            lines.forEach { $0.removeAnimation(forKey: "music") }
-            if lively {
-                drift()
-                for (index, line) in lines.enumerated() {
-                    let sway = CAKeyframeAnimation(keyPath: "transform.scale.y")
-                    // As number objects. Handing Core Animation the constant list itself crashed when it was freed.
-                    sway.values = Self.sways[index].map { NSNumber(value: $0) }
-                    sway.calculationMode = .cubic
-                    sway.duration = [2.3, 1.7, 3.1, 2.6][index]
-                    sway.repeatCount = .infinity
-                    line.add(sway, forKey: "music")
+        guard drawnFor != .zero, window != nil else { return }
+        paint()
+        let plays = NowPlaying.shared.isPlaying && Prefs.shared.linesMusic && !Motion.isReduced
+        if !plays { setDrive(.none) } else if drive == .none {
+            // The sway only shows until the first sound comes in, or when macOS lets nothing through.
+            setDrive(.sway)
+            guard Prefs.shared.linesBeat, Beat.isPossible else { return }
+            listen()
+            songCheck = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    // macOS turns the Touch Bar off without input. No need to listen then.
+                    let isDark = self.window?.styleMask.contains(.titled) == false && Saver.idleSeconds > 80
+                    if isDark != self.isDozing { if isDark { self.doze() } else { self.listen() } }
+                    guard self.drive == .song, CACurrentMediaTime() - Beat.shared.lastHeard > 2 else { return }
+                    self.setDrive(.sway)
                 }
-            } else {
-                rest(after: 1)
+            }
+            songCheck?.tolerance = 0.5
+        }
+    }
+
+    private func listen() {
+        isDozing = false
+        Beat.shared.add(self) { [weak self] in self?.hear($0) }
+    }
+
+    private func doze() {
+        isDozing = true
+        Beat.shared.remove(self)
+    }
+
+    private func setDrive(_ new: Drive) {
+        if new == .none {
+            Beat.shared.remove(self)
+            songCheck?.invalidate()
+            songCheck = nil
+        }
+        guard new != drive else { return }
+        drive = new
+        plucked = plucked.map { _ in 0 }
+        (lines as [CALayer] + lights).forEach { $0.removeAnimation(forKey: "music") }
+        holders.forEach { $0.removeAnimation(forKey: "rise") }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.5)
+        if style != .strings && style != .pulse { holders.forEach { $0.transform = CATransform3DMakeScale(1, base, 1) } }
+        coreHolder.opacity = 0.75
+        CATransaction.commit()
+        switch new {
+        case .none: stopFlowing(after: 1)
+        case .song: flow()
+        case .sway:
+            flow()
+            sway()
+        }
+    }
+
+    /// The height they fall back to.
+    private var base: CGFloat { drive == .sway ? (style == .siri ? 0.42 : max(rest, 0.55)) : rest }
+
+    /// One reading of the song.
+    private func hear(_ sound: Sound) {
+        guard window != nil, drawnFor != .zero else { return }
+        if drive == .sway { setDrive(.song) }
+        guard drive == .song else { return }
+        switch style {
+        case .siri, .glow, .waves:
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.07)
+            CATransaction.setAnimationTimingFunction(.init(name: .linear))
+            for (index, holder) in holders.enumerated() {
+                let part = Self.bands[index], loud = sound.band(part) * [1, 0.85, 0.75][part]
+                plucked[index] *= 0.88
+                let height = Double(rest) + (1 - Double(rest)) * min(1, loud + plucked[index])
+                holder.transform = CATransform3DMakeScale(1, CGFloat(height), 1)
+            }
+            if style == .siri { coreHolder.opacity = Float(0.45 + 0.55 * sound.all) }
+            if style == .glow {
+                for (index, light) in lights.enumerated() { light.opacity = Float(0.35 + 0.65 * sound.band(Self.bands[index])) }
+            }
+            CATransaction.commit()
+        case .strings:
+            if sound.isKick { vibrate(next % 2, at: .random(in: 0.3...0.7) * bounds.width, by: 7) }
+            if sound.isSnare { vibrate(2 + next % 2, at: .random(in: 0.15...0.85) * bounds.width, by: 4.5) }
+            if sound.isKick || sound.isSnare { next += 1 }
+        case .pulse:
+            guard sound.isKick || sound.isSnare else { return }
+            next += 1
+            lines[next % lines.count].add(travel(from: -20, height: sound.isKick ? 1 : 0.5), forKey: "beat")
+        }
+    }
+
+    /// Without the song itself: a rhythm of their own.
+    private func sway() {
+        switch style {
+        case .siri, .glow, .waves:
+            let layers: [CALayer] = style == .waves ? lines : lights
+            for (index, layer) in layers.enumerated() {
+                let sway = CAKeyframeAnimation(keyPath: "transform.scale.y")
+                // As number objects. Handing Core Animation the constant list itself crashed when it was freed.
+                sway.values = Self.sways[index % 4].map { NSNumber(value: $0) }
+                sway.calculationMode = .cubic
+                sway.duration = [2.3, 1.7, 3.1, 2.6, 2.0, 2.9][index]
+                sway.repeatCount = .infinity
+                layer.add(sway, forKey: "music")
             }
         case .strings:
             for (index, line) in lines.enumerated() {
-                line.removeAnimation(forKey: "music")
-                guard lively else { continue }
                 let play = CAKeyframeAnimation(keyPath: "path")
                 play.values = [0.3, 0.7, 0.5, 0.2].flatMap { place -> [CGPath] in
                     swings(at: bounds.width * (index % 2 == 0 ? place : 1 - place), by: 4.5)
@@ -298,8 +513,6 @@ final class LinesView: NSView {
             }
         case .pulse:
             for (index, line) in lines.enumerated() {
-                line.removeAnimation(forKey: "music")
-                guard lively else { continue }
                 let move = travel(from: -20, height: [1, 0.55, 0.85, 0.4][index])
                 let rhythm = CAAnimationGroup()
                 rhythm.animations = [move]
@@ -311,38 +524,48 @@ final class LinesView: NSView {
         }
     }
 
-    /// The height the waves settle at.
-    private func setBase() {
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(0.6)
-        holders.forEach { $0.transform = CATransform3DMakeScale(1, base, 1) }
-        CATransaction.commit()
-    }
+    // MARK: Flowing sideways
 
-    private func drift() {
-        for (index, line) in lines.enumerated() where line.animation(forKey: "drift") == nil {
-            let move = CABasicAnimation(keyPath: "position.x")
-            let start = line.position.x.truncatingRemainder(dividingBy: Self.lengths[index])
-            move.fromValue = start
-            move.toValue = start - Self.lengths[index]
-            move.duration = [3.4, 2.9, 5.2, 4.1][index]
-            move.repeatCount = .infinity
-            line.add(move, forKey: "drift")
+    private func flow() {
+        func move(_ layer: CALayer, _ values: [CGFloat], _ duration: Double) {
+            guard layer.animation(forKey: "flow") == nil else { return }
+            let flow = CAKeyframeAnimation(keyPath: "position.x")
+            flow.values = values.map { NSNumber(value: Double($0)) }
+            flow.duration = duration
+            flow.repeatCount = .infinity
+            if values.count > 2 { flow.calculationMode = .cubic }
+            layer.add(flow, forKey: "flow")
+        }
+        if style == .waves {
+            for (index, line) in lines.enumerated() {
+                let length = Self.lengths[index], start = line.position.x.truncatingRemainder(dividingBy: length)
+                move(line, [start, start - length], [3.4, 2.9, 5.2, 4.1][index])
+            }
+        } else if style.hasLights {
+            let reach = bounds.width * (style == .glow ? 0.22 : 0.12)
+            for (index, light) in lights.enumerated() {
+                // From where it stopped, to both sides of its place, and back.
+                let now = light.position.x, home = bounds.width * Self.places[index], side: CGFloat = index % 2 == 0 ? 1 : -1
+                move(light, [now, home + reach * side, home - reach * side * 0.8, home + reach * side * 0.4, now], [6.1, 7.3, 5.4, 8.2, 6.7, 4.6][index])
+            }
+            if style == .siri { move(core, [core.position.x, core.position.x - bounds.width], 5) }
         }
     }
 
     /// Nothing has happened for a while, so stop where they are.
-    private func rest(after seconds: Double) {
+    private func stopFlowing(after seconds: Double) {
         calm?.cancel()
-        guard !isLively else { return }
+        guard drive == .none else { return }
         let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.isLively else { return }
+            guard let self, self.drive == .none else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            for line in self.lines {
-                line.position.x = line.presentation()?.position.x ?? line.position.x
-                line.removeAnimation(forKey: "drift")
+            for layer in self.lines as [CALayer] + self.lights + [self.core] where layer.animation(forKey: "flow") != nil {
+                layer.position.x = layer.presentation()?.position.x ?? layer.position.x
+                layer.removeAnimation(forKey: "flow")
             }
+            // One round further looks the same, and keeps enough of the line ahead.
+            self.core.position.x = self.core.position.x.truncatingRemainder(dividingBy: self.bounds.width)
             CATransaction.commit()
         }
         calm = work
@@ -358,7 +581,7 @@ struct LinesPicture: View {
         func updateNSView(_ view: LinesView, context: Context) {}
     }
     var body: some View {
-        Lines().id("\(prefs.linesStyle)\(prefs.linesPaint)\(prefs.linesTyping)\(prefs.linesMusic)\(prefs.theme)")
+        Lines().id("\(prefs.linesStyle)\(prefs.linesPaint)\(prefs.linesTyping)\(prefs.linesMusic)\(prefs.linesBeat)\(prefs.theme)")
             .accessibilityHidden(true)
     }
 }

@@ -53,12 +53,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>$NAME</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.9</string>
-  <key>CFBundleVersion</key><string>10</string>
+  <key>CFBundleShortVersionString</key><string>0.9.1</string>
+  <key>CFBundleVersion</key><string>11</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSAppleEventsUsageDescription</key>
   <string>$NAME shows and controls what plays in Music and Spotify.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>$NAME listens to the music your Mac plays, so the live lines on the Touch Bar can follow the beat. Nothing is saved or sent.</string>
   <key>NSCalendarsUsageDescription</key>
   <string>$NAME shows your next event on the Touch Bar.</string>
   <key>NSCalendarsFullAccessUsageDescription</key>

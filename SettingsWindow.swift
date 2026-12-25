@@ -255,8 +255,18 @@ struct SettingsView: View {
                         AccessibilityStatus(isAllowed: $hasAccessibility)
                     }
                 }
-                Toggle(isOn: $prefs.linesMusic) {
-                    Named("Move while music plays", "They sway for as long as something plays. They don't listen to the sound, so they don't follow the beat exactly.")
+                Toggle("Move while music plays", isOn: $prefs.linesMusic)
+                if prefs.linesMusic && Beat.isPossible {
+                    Toggle(isOn: $prefs.linesBeat) {
+                        Named("Follow the beat", "Listens to what your Mac is playing, only while music plays and the lines are showing. macOS asks for permission the first time. The sound is turned into loudness numbers straight away. It is never saved or sent.\n\nWhen this is off, the lines sway in a rhythm of their own.")
+                    }
+                    if prefs.linesBeat {
+                        HStack {
+                            Text("Lines not on the beat? Allow \(appName) under System Audio Recording.").font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Open…") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture")!) }
+                        }
+                    }
                 }
             }
             .disabled(!prefs.lines)

@@ -219,8 +219,9 @@ final class Prefs: ObservableObject {
     @Published var lines = load("lines", true) { didSet { save("lines", lines) } }
     @Published var linesTyping = load("linesTyping", true) { didSet { save("linesTyping", linesTyping) } }
     @Published var linesMusic = load("linesMusic", true) { didSet { save("linesMusic", linesMusic) } }
-    @Published var linesStyle = LineStyle(rawValue: load("linesStyle", "waves")) ?? .waves { didSet { save("linesStyle", linesStyle.rawValue) } }
-    @Published var linesPaint = LinePaint(rawValue: load("linesPaint", "neon")) ?? .neon { didSet { save("linesPaint", linesPaint.rawValue) } }
+    @Published var linesBeat = load("linesBeat", true) { didSet { save("linesBeat", linesBeat) } }
+    @Published var linesStyle = LineStyle(rawValue: load("linesStyle", "siri")) ?? .siri { didSet { save("linesStyle", linesStyle.rawValue) } }
+    @Published var linesPaint = LinePaint(rawValue: load("linesPaint", "intelligence")) ?? .intelligence { didSet { save("linesPaint", linesPaint.rawValue) } }
 
     // Now playing
     @Published var mediaWidth = load("mediaWidth", 150.0) { didSet { save("mediaWidth", mediaWidth) } }

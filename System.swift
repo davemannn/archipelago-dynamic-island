@@ -93,6 +93,7 @@ struct SoundOutput: Identifiable, Equatable {
         var place = Volume.address(kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal)
         guard AudioObjectGetPropertyData(id, &place, 0, nil, &size, &name) == noErr,
               let name = name?.takeRetainedValue() as String? else { return nil }
+        guard name != Beat.deviceName else { return nil }        // our own, for listening
         self.id = id
         self.name = name
         let lower = name.lowercased()
@@ -120,6 +121,14 @@ struct SoundOutput: Identifiable, Equatable {
 
     static var current: SoundOutput? {
         number(system, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal).flatMap(SoundOutput.init)
+    }
+
+    static var currentUID: String? {
+        guard let id = number(system, kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal) else { return nil }
+        var text: Unmanaged<CFString>?, size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var place = Volume.address(kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal)
+        guard AudioObjectGetPropertyData(id, &place, 0, nil, &size, &text) == noErr else { return nil }
+        return text?.takeRetainedValue() as String?
     }
 
     /// Sends the sound here. False if macOS refused.
