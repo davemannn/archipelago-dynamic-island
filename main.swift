@@ -2,6 +2,9 @@
 // Personal use only: relies on private Apple APIs to show outside the active app.
 import AppKit
 import ApplicationServices
+import EventKit
+import IOKit.ps
+import IOKit.pwr_mgt
 import ServiceManagement
 
 // MARK: - Settings you can change
@@ -9,6 +12,7 @@ import ServiceManagement
 let focusMinutes = 25
 let refreshSeconds: TimeInterval = 2
 let maxClips = 6
+let lowBatteryPercent = 20
 
 // MARK: - Private Touch Bar API (every call is looked up at runtime and skipped if missing)
 
@@ -29,13 +33,20 @@ enum SystemTouchBar {
     }
 
     static func addToControlStrip(_ item: NSTouchBarItem) -> Bool {
-        guard let (selector, imp) = implementation(NSTouchBarItem.self, "addSystemTrayItem:"),
-              let symbol = dlsym(dfr, "DFRElementSetControlStripPresenceForIdentifier")
+        guard let (selector, imp) = implementation(NSTouchBarItem.self, "addSystemTrayItem:")
         else { return false }
         typealias Add = @convention(c) (AnyClass, Selector, NSTouchBarItem) -> Void
         unsafeBitCast(imp, to: Add.self)(NSTouchBarItem.self, selector, item)
+        return showInControlStrip()
+    }
+
+    /// Also needed after the island closes, because macOS can leave the button hidden.
+    @discardableResult
+    static func showInControlStrip() -> Bool {
+        guard let symbol = dlsym(dfr, "DFRElementSetControlStripPresenceForIdentifier")
+        else { return false }
         typealias SetPresence = @convention(c) (NSString, Bool) -> Void
-        unsafeBitCast(symbol, to: SetPresence.self)(item.identifier.rawValue as NSString, true)
+        unsafeBitCast(symbol, to: SetPresence.self)(trayID.rawValue as NSString, true)
         return true
     }
 
@@ -108,6 +119,87 @@ struct MemoryStatus {
     }
 }
 
+// MARK: - Battery
+
+struct BatteryStatus: Equatable {
+    var percent = 100
+    var isPluggedIn = true
+
+    static func read() -> BatteryStatus? {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef]
+        else { return nil }
+        for source in sources {
+            guard let details = IOPSGetPowerSourceDescription(info, source)?
+                    .takeUnretainedValue() as? [String: Any],
+                  details[kIOPSTypeKey] as? String == kIOPSInternalBatteryType,
+                  let current = details[kIOPSCurrentCapacityKey] as? Int,
+                  let max = details[kIOPSMaxCapacityKey] as? Int, max > 0
+            else { continue }
+            return BatteryStatus(
+                percent: current * 100 / max,
+                isPluggedIn: details[kIOPSPowerSourceStateKey] as? String == kIOPSACPowerValue)
+        }
+        return nil
+    }
+}
+
+// MARK: - Icons
+
+/// An SF Symbol with the text to show instead if macOS doesn't have it.
+struct Icon {
+    let image: NSImage?
+    let fallback: String
+    let label: String
+
+    init(_ symbol: String, fallback: String, label: String, size: CGFloat = 15) {
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
+            .withSymbolConfiguration(.init(pointSize: size, weight: .regular))
+        image?.isTemplate = true
+        self.fallback = fallback
+        self.label = label
+    }
+
+    @MainActor
+    func show(on button: NSButton, text: String = "") {
+        let title = image != nil ? text
+            : [fallback, text].filter { !$0.isEmpty }.joined(separator: " ")
+        if button.image !== image { button.image = image }
+        button.imagePosition = image == nil ? .noImage : text.isEmpty ? .imageOnly : .imageLeading
+        button.imageHugsTitle = true
+        if button.title != title { button.title = title }
+        button.setAccessibilityLabel(text.isEmpty ? label : "\(label), \(text)")
+    }
+}
+
+/// Each icon is loaded once, the first time it is needed.
+enum Icons {
+    static let idle = Icon("circle.circle", fallback: "◉", label: "Open TouchIsland")
+    static let playingTray = Icon("music.note", fallback: "♪", label: "Open TouchIsland, music playing")
+    static let focusTray = Icon("timer", fallback: "", label: "Open TouchIsland, focus timer", size: 11)
+    static let pluggedIn = Icon("bolt.fill", fallback: "⚡︎", label: "Charger connected", size: 11)
+    static let unplugged = Icon("battery.50", fallback: "", label: "On battery", size: 11)
+
+    static let noMusic = Icon("music.note", fallback: "♪", label: "Music")
+    static let play = Icon("play.fill", fallback: "▶", label: "Play")
+    static let pause = Icon("pause.fill", fallback: "❚❚", label: "Pause")
+    static let next = Icon("forward.fill", fallback: "⏭", label: "Next track")
+    static let focus = Icon("timer", fallback: "Focus", label: "Start focus timer")
+    static let stop = Icon("stop.fill", fallback: "■", label: "Stop focus timer")
+    static let memory = Icon("memorychip", fallback: "", label: "Memory used")
+    static let clips = Icon("doc.on.clipboard", fallback: "Clips", label: "Clipboard history")
+    static let more = Icon("ellipsis", fallback: "⋯", label: "Battery, keep awake and calendar")
+    static let back = Icon("chevron.left", fallback: "‹ Back", label: "Back")
+
+    static let charging = Icon("battery.100.bolt", fallback: "⚡︎", label: "Battery, plugged in")
+    static let batteryLevels = [0, 25, 50, 75, 100].map {
+        Icon("battery.\($0)", fallback: "Battery", label: "Battery")
+    }
+    static let awakeOff = Icon("cup.and.saucer", fallback: "", label: "Keep the Mac awake")
+    static let awakeOn = Icon("cup.and.saucer.fill", fallback: "", label: "Stop keeping the Mac awake")
+    static let calendar = Icon("calendar", fallback: "", label: "Next event")
+}
+
 // MARK: - App
 
 @MainActor
@@ -122,18 +214,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         static let clips = NSTouchBarItem.Identifier("local.touchisland.clips")
         static let back = NSTouchBarItem.Identifier("local.touchisland.back")
         static let clipList = NSTouchBarItem.Identifier("local.touchisland.cliplist")
+        static let more = NSTouchBarItem.Identifier("local.touchisland.more")
+        static let battery = NSTouchBarItem.Identifier("local.touchisland.battery")
+        static let awake = NSTouchBarItem.Identifier("local.touchisland.awake")
+        static let calendar = NSTouchBarItem.Identifier("local.touchisland.calendar")
     }
 
     private var statusItem: NSStatusItem!
     private var loginItem: NSMenuItem!
     private var trayItem: NSCustomTouchBarItem!
     private let mainBar = NSTouchBar()
-    private var clipsBar: NSTouchBar?
+    private var pageBar: NSTouchBar?     // the clipboard or "more" page, when one is open
+    private var visibility: [NSKeyValueObservation] = []
 
-    private let trayButton = NSButton(title: "◉", target: nil, action: nil)
-    private let mediaButton = NSButton(title: "♪ Nothing playing", target: nil, action: nil)
+    private let trayButton = NSButton(title: "", target: nil, action: nil)
+    private let mediaButton = NSButton(title: "", target: nil, action: nil)
     private let timerButton = NSButton(title: "", target: nil, action: nil)
     private let memoryButton = NSButton(title: "RAM", target: nil, action: nil)
+    private let batteryButton = NSButton(title: "", target: nil, action: nil)
+    private let awakeButton = NSButton(title: "", target: nil, action: nil)
+    private let calendarButton = NSButton(title: "", target: nil, action: nil)
 
     private var memory = MemoryStatus()
     private var player: String?          // "Music" or "Spotify"
@@ -143,6 +243,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private var focusTicker: Timer?
     private var clips: [String] = []     // memory only, never written to disk
     private var clipboardCount = NSPasteboard.general.changeCount
+    private var battery = BatteryStatus.read()
+    private var powerFlashEnd: Date?     // the Control Strip shows the battery until then
+    private var awakeAssertion: IOPMAssertionID?
+    private lazy var eventStore = EKEventStore()
 
     // MARK: Start-up
 
@@ -152,12 +256,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         wire(mediaButton, #selector(playPause))
         wire(timerButton, #selector(toggleFocus))
         wire(memoryButton, #selector(openActivityMonitor))
+        wire(batteryButton, #selector(openBatterySettings))
+        wire(awakeButton, #selector(toggleAwake))
+        wire(calendarButton, #selector(calendarTapped))
         mediaButton.lineBreakMode = .byTruncatingTail
-        mediaButton.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        mediaButton.widthAnchor.constraint(equalToConstant: 170).isActive = true
+        calendarButton.lineBreakMode = .byTruncatingTail
+        calendarButton.widthAnchor.constraint(lessThanOrEqualToConstant: 280).isActive = true
+        trayButton.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        trayButton.wantsLayer = true
+        trayButton.layer?.cornerRadius = 6
+        Icons.noMusic.show(on: mediaButton, text: "Nothing playing")
 
+        watchVisibility(of: mainBar)
         mainBar.delegate = self
         mainBar.defaultItemIdentifiers = [
-            ID.esc, ID.media, ID.next, ID.timer, ID.memory, ID.clips,
+            ID.esc, ID.media, ID.next, ID.timer, ID.memory, ID.clips, ID.more,
         ]
 
         trayItem = NSCustomTouchBarItem(identifier: SystemTouchBar.trayID)
@@ -180,7 +294,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         RunLoop.main.add(timer, forMode: .common)
         ticker = timer
         updateTimerLabel()
+        updateBatteryLabel()
+        updateAwakeLabel()
+        watchPower()
         refresh()
+    }
+
+    /// Opening the app again, for example from Spotlight, opens the island.
+    func applicationShouldHandleReopen(_ sender: NSApplication,
+                                       hasVisibleWindows: Bool) -> Bool {
+        openIsland()
+        return false
     }
 
     private func wire(_ button: NSButton, _ action: Selector) {
@@ -190,7 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     private func buildMenu() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.title = "◉"
+        if let button = statusItem.button { Icons.idle.show(on: button) }
         let menu = NSMenu()
         menu.addItem(withTitle: "Open island", action: #selector(openIsland), keyEquivalent: "")
             .target = self
@@ -213,25 +337,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         let item = NSCustomTouchBarItem(identifier: identifier)
         switch identifier {
         case ID.esc:
-            item.view = NSButton(title: "esc", target: self, action: #selector(sendEscape))
+            let button = NSButton(title: "esc", target: self, action: #selector(sendEscape))
+            button.widthAnchor.constraint(equalToConstant: 48).isActive = true
+            button.setAccessibilityLabel("Escape")
+            item.view = button
         case ID.media:
             item.view = mediaButton
         case ID.next:
-            item.view = NSButton(title: "⏭", target: self, action: #selector(nextTrack))
+            item.view = iconButton(Icons.next, #selector(nextTrack))
         case ID.timer:
             item.view = timerButton
         case ID.memory:
             item.view = memoryButton
         case ID.clips:
-            item.view = NSButton(title: "Clips", target: self, action: #selector(openClips))
+            item.view = iconButton(Icons.clips, #selector(openClips))
         case ID.back:
-            item.view = NSButton(title: "‹ Back", target: self, action: #selector(closeClips))
+            item.view = iconButton(Icons.back, #selector(closePage))
         case ID.clipList:
             item.view = makeClipList()
+        case ID.more:
+            item.view = iconButton(Icons.more, #selector(openMore))
+        case ID.battery:
+            item.view = batteryButton
+        case ID.awake:
+            item.view = awakeButton
+        case ID.calendar:
+            item.view = calendarButton
         default:
             return nil
         }
         return item
+    }
+
+    private func iconButton(_ icon: Icon, _ action: Selector) -> NSButton {
+        let button = NSButton(title: "", target: self, action: action)
+        icon.show(on: button)
+        if icon.image != nil || icon.fallback.count == 1 {
+            button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        }
+        return button
     }
 
     private func makeClipList() -> NSView {
@@ -245,36 +389,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             return button
         }
         let stack = NSStackView(views: buttons)
-        stack.translatesAutoresizingMaskIntoConstraints = true
+        stack.translatesAutoresizingMaskIntoConstraints = false
         stack.spacing = 8
-        stack.frame = NSRect(origin: .zero, size: stack.fittingSize)
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 560, height: 30))
         scroll.documentView = stack
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            stack.heightAnchor.constraint(equalToConstant: 30),
+        ])
         return scroll
     }
 
-    @objc private func openIsland() { SystemTouchBar.present(mainBar) }
+    @objc private func openIsland() {
+        if let pageBar { SystemTouchBar.dismiss(pageBar) }
+        pageBar = nil
+        SystemTouchBar.present(mainBar)
+    }
+
+    /// Brings the Control Strip button back whenever the island or a page closes.
+    private func watchVisibility(of bar: NSTouchBar) {
+        visibility.append(bar.observe(\.isVisible) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                guard let self, !self.mainBar.isVisible, self.pageBar?.isVisible != true
+                else { return }
+                SystemTouchBar.showInControlStrip()
+            }
+        })
+    }
+
+    private func openPage(_ items: [NSTouchBarItem.Identifier]) {
+        let bar = NSTouchBar()
+        bar.delegate = self
+        bar.defaultItemIdentifiers = [ID.back] + items
+        pageBar = bar
+        visibility.removeLast(visibility.count - 1)   // drop the previous page, keep mainBar
+        watchVisibility(of: bar)
+        SystemTouchBar.dismiss(mainBar)
+        SystemTouchBar.present(bar)
+    }
+
+    @objc private func closePage() { openIsland() }
 
     // MARK: Refresh
 
     @objc private func refresh() {
         memory = MemoryStatus.read()
-        memoryButton.title = memory.swapGB >= 0.1
+        let text = memory.swapGB >= 0.1
             ? String(format: "%.1f GB +%.1f swap", memory.usedGB, memory.swapGB)
             : String(format: "%.1f GB", memory.usedGB)
+        Icons.memory.show(on: memoryButton, text: text)
         memoryButton.bezelColor = memory.color.blended(withFraction: 0.45, of: .black)
         updateTray()
         checkClipboard()
     }
 
     private func updateTray() {
-        if let end = focusEnd {
-            trayButton.title = clock(until: end)
-            trayButton.bezelColor = .systemIndigo
+        if let end = powerFlashEnd, end > Date(), let battery {
+            let color: NSColor = battery.isPluggedIn ? .systemGreen
+                : battery.percent <= lowBatteryPercent ? .systemRed : .darkGray
+            showTray(battery.isPluggedIn ? Icons.pluggedIn : Icons.unplugged,
+                     text: "\(battery.percent)%", color: color)
+        } else if let end = focusEnd {
+            showTray(Icons.focusTray, text: clock(until: end), color: .systemIndigo)
         } else {
-            trayButton.title = isPlaying ? "♪" : "◉"
-            trayButton.bezelColor = memory.pressure > 1 ? memory.color : nil
+            showTray(isPlaying ? Icons.playingTray : Icons.idle,
+                     color: memory.pressure > 1 ? memory.color : nil)
         }
+    }
+
+    /// A Control Strip slot is about 55 points wide. An icon with text only fits there
+    /// without the normal button padding, so that case draws its own background.
+    private func showTray(_ icon: Icon, text: String = "", color: NSColor?) {
+        let isCompact = !text.isEmpty
+        trayButton.isBordered = !isCompact
+        let background = color?.blended(withFraction: 0.3, of: .black)
+        trayButton.layer?.backgroundColor = isCompact ? background?.cgColor : nil
+        trayButton.bezelColor = isCompact ? nil : color
+        icon.show(on: trayButton, text: text)
     }
 
     // MARK: Music
@@ -289,13 +481,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         isPlaying = state == "Playing"
         if state == "Stopped" {
             player = nil
-            mediaButton.title = "♪ Nothing playing"
+            Icons.noMusic.show(on: mediaButton, text: "Nothing playing")
         } else {
             player = app
             let name = note.userInfo?["Name"] as? String ?? "Unknown track"
             let artist = note.userInfo?["Artist"] as? String ?? ""
             let text = artist.isEmpty ? name : "\(name) · \(artist)"
-            mediaButton.title = (isPlaying ? "❚❚ " : "▶ ") + text
+            (isPlaying ? Icons.pause : Icons.play).show(on: mediaButton, text: text)
         }
         updateTray()
     }
@@ -332,7 +524,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         if let end = focusEnd, end <= Date() {
             stopFocus()
             updateTimerLabel()
-            timerButton.title = "Done! Take a break"
+            Icons.focus.show(on: timerButton, text: "Done!")
             NSSound(named: "Glass")?.play()
             openIsland()                 // the island pops open by itself
         } else {
@@ -348,7 +540,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     }
 
     private func updateTimerLabel() {
-        timerButton.title = focusEnd.map { "■ " + clock(until: $0) } ?? "Focus \(focusMinutes)m"
+        if let end = focusEnd {
+            Icons.stop.show(on: timerButton, text: clock(until: end))
+        } else {
+            Icons.focus.show(on: timerButton, text: "\(focusMinutes)m")
+        }
         timerButton.bezelColor = focusEnd == nil ? nil : .systemIndigo
     }
 
@@ -376,32 +572,147 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         if clips.count > maxClips { clips.removeLast() }
     }
 
-    @objc private func openClips() {
-        let bar = NSTouchBar()
-        bar.delegate = self
-        bar.defaultItemIdentifiers = [ID.back, ID.clipList]
-        clipsBar = bar
-        SystemTouchBar.dismiss(mainBar)
-        SystemTouchBar.present(bar)
-    }
-
-    @objc private func closeClips() {
-        if let clipsBar { SystemTouchBar.dismiss(clipsBar) }
-        clipsBar = nil
-        openIsland()
-    }
+    @objc private func openClips() { openPage([ID.clipList]) }
 
     @objc private func copyClip(_ sender: NSButton) {
         guard clips.indices.contains(sender.tag) else { return }
         let board = NSPasteboard.general
         board.clearContents()
         board.setString(clips[sender.tag], forType: .string)
-        closeClips()
+        closePage()
     }
 
     @objc private func clearClips() { clips.removeAll() }
 
+    // MARK: Battery
+
+    /// macOS calls back when the battery changes, so nothing here polls.
+    private func watchPower() {
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        guard let source = IOPSNotificationCreateRunLoopSource({ context in
+            guard let context else { return }
+            let app = Unmanaged<AppDelegate>.fromOpaque(context).takeUnretainedValue()
+            MainActor.assumeIsolated { app.powerChanged() }
+        }, context)?.takeRetainedValue() else { return }
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+    }
+
+    private func powerChanged() {
+        let old = battery
+        battery = BatteryStatus.read()
+        guard let battery, battery != old else { return }
+        updateBatteryLabel()
+        guard let old else { return }
+        let becameLow = !battery.isPluggedIn
+            && old.percent > lowBatteryPercent && battery.percent <= lowBatteryPercent
+        if battery.isPluggedIn != old.isPluggedIn || becameLow {
+            powerFlashEnd = Date().addingTimeInterval(4)
+            updateTray()                 // the regular refresh puts the usual icon back
+        }
+    }
+
+    private func updateBatteryLabel() {
+        guard let battery else {
+            Icons.batteryLevels[0].show(on: batteryButton, text: "No battery")
+            return
+        }
+        let level = min(4, max(0, (battery.percent + 12) / 25))
+        (battery.isPluggedIn ? Icons.charging : Icons.batteryLevels[level])
+            .show(on: batteryButton, text: "\(battery.percent)%")
+        let isLow = !battery.isPluggedIn && battery.percent <= lowBatteryPercent
+        batteryButton.bezelColor = isLow ? .systemRed : nil
+    }
+
+    @objc private func openBatterySettings() {
+        openSettings("com.apple.Battery-Settings.extension")
+    }
+
+    // MARK: Keep awake
+
+    @objc private func toggleAwake() {
+        if let assertion = awakeAssertion {
+            IOPMAssertionRelease(assertion)
+            awakeAssertion = nil
+        } else {
+            // macOS drops this by itself if TouchIsland quits.
+            var assertion = IOPMAssertionID(0)
+            let result = IOPMAssertionCreateWithName(
+                kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+                IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                "TouchIsland keep awake" as CFString, &assertion)
+            if result == kIOReturnSuccess { awakeAssertion = assertion }
+        }
+        updateAwakeLabel()
+    }
+
+    private func updateAwakeLabel() {
+        let isOn = awakeAssertion != nil
+        (isOn ? Icons.awakeOn : Icons.awakeOff)
+            .show(on: awakeButton, text: isOn ? "Awake on" : "Awake off")
+        awakeButton.bezelColor = isOn ? .systemIndigo : nil
+    }
+
+    // MARK: Calendar
+
+    private var canReadCalendar: Bool {
+        let status = EKEventStore.authorizationStatus(for: .event)
+        if #available(macOS 14.0, *) { return status == .fullAccess }
+        return status == .authorized
+    }
+
+    @objc private func openMore() {
+        updateCalendarLabel()
+        openPage([ID.battery, ID.awake, ID.calendar])
+    }
+
+    /// Reads the calendar only when the page opens.
+    private func updateCalendarLabel() {
+        guard canReadCalendar else {
+            Icons.calendar.show(on: calendarButton, text: "Show next event")
+            return
+        }
+        let now = Date()
+        let search = eventStore.predicateForEvents(
+            withStart: now, end: now.addingTimeInterval(24 * 60 * 60), calendars: nil)
+        let event = eventStore.events(matching: search)
+            .filter { !$0.isAllDay && $0.startDate > now }
+            .min { $0.startDate < $1.startDate }
+        let text = event.map {
+            $0.startDate.formatted(date: .omitted, time: .shortened) + " " + ($0.title ?? "Event")
+        }
+        Icons.calendar.show(on: calendarButton, text: text ?? "No events in 24h")
+    }
+
+    @objc private func calendarTapped() {
+        if canReadCalendar {
+            NSWorkspace.shared.openApplication(
+                at: URL(fileURLWithPath: "/System/Applications/Calendar.app"),
+                configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+        } else if EKEventStore.authorizationStatus(for: .event) == .notDetermined {
+            NSApp.activate(ignoringOtherApps: true)
+            let done: @Sendable (Bool, (any Error)?) -> Void = { [weak self] _, _ in
+                DispatchQueue.main.async {
+                    self?.eventStore.reset()
+                    self?.updateCalendarLabel()
+                }
+            }
+            if #available(macOS 14.0, *) {
+                eventStore.requestFullAccessToEvents(completion: done)
+            } else {
+                eventStore.requestAccess(to: .event, completion: done)
+            }
+        } else {
+            openSettings("com.apple.preference.security?Privacy_Calendars")
+        }
+    }
+
     // MARK: Other actions
+
+    private func openSettings(_ pane: String) {
+        if let url = URL(string: "x-apple.systempreferences:\(pane)") {
+            NSWorkspace.shared.open(url)
+        }
+    }
 
     @objc private func sendEscape() {
         // Sending a key press needs the Accessibility permission; macOS asks the first time.

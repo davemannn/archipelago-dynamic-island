@@ -18,8 +18,9 @@ xcrun swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos13.0" \
   main.swift -o "$WORK/TouchIsland"
 
 pkill -x TouchIsland 2>/dev/null || true
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$WORK/TouchIsland" "$APP/Contents/MacOS/TouchIsland"
+cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -28,13 +29,18 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleIdentifier</key><string>local.touchisland</string>
   <key>CFBundleName</key><string>TouchIsland</string>
   <key>CFBundleExecutable</key><string>TouchIsland</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>0.2</string>
+  <key>CFBundleVersion</key><string>2</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSAppleEventsUsageDescription</key>
   <string>TouchIsland plays, pauses and skips tracks in Music and Spotify.</string>
+  <key>NSCalendarsUsageDescription</key>
+  <string>TouchIsland shows your next event on the Touch Bar.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>TouchIsland shows your next event on the Touch Bar.</string>
 </dict>
 </plist>
 PLIST
