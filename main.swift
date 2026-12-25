@@ -286,6 +286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private let dragWatcher = DragWatcher()
     private let mediaView = MediaView()
     private weak var dockView: DockView?
+    private lazy var dockPage = DockView(maxWidth: nil)     // kept, so it opens at once
     private weak var statusView: StatusView?
     private weak var systemPage: SystemPage?
     private let saver = Saver()
@@ -359,6 +360,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         watchPower()
         refresh()
         if Prefs.shared.openAtStart { openIsland() }
+        // Draw the banner and the Dock's icons now rather than while something is opening.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            BannerArt.prepare()
+            _ = self?.dockPage
+        }
     }
 
     /// Opening the app again, for example from Spotlight, opens the island.
@@ -433,6 +439,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         updateWeatherLabel()
         screenIsland.update()
         dragWatcher.set(Prefs.shared.screenIsland && Prefs.shared.shelf)
+        BannerArt.prepare()
         rebuild()
     }
 
@@ -492,14 +499,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         case ID.clipList:
             item.view = makeClipList()
         case ID.dockPage:
-            item.view = makeDock(maxWidth: nil)
+            item.view = dockPage
+            afterOpening { [weak self] in self?.dockPage.updateBadges() }
         case ID.banner:
-            let banner = BannerView()
+            let banner = BannerView(isMoving: false)
+            afterOpening { [weak banner] in banner?.startMoving() }
             banner.widthAnchor.constraint(equalToConstant: 940).isActive = true
             banner.heightAnchor.constraint(equalToConstant: 30).isActive = true
             item.view = banner
         case ID.saver:
-            let banner = BannerView()
+            let banner = BannerView(isMoving: false)
+            afterOpening { [weak banner] in banner?.startMoving() }
             // The whole Touch Bar, or what macOS leaves of it.
             banner.widthAnchor.constraint(greaterThanOrEqualToConstant: 900).isActive = true
             let whole = banner.widthAnchor.constraint(equalToConstant: 1085)
@@ -581,9 +591,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         }
     }
 
+    /// Slower work waits until the Touch Bar has finished moving.
+    private func afterOpening(_ work: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { MainActor.assumeIsolated { work() } }
+    }
+
     private func makeDock(maxWidth: CGFloat?) -> NSView {
         let view = DockView(maxWidth: maxWidth)
         dockView = view
+        afterOpening { [weak view] in view?.updateBadges() }
         return view
     }
 
@@ -651,14 +667,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         pageBar = nil
         dockView?.reload()
         SystemTouchBar.present(mainBar, fullWidth: Prefs.shared.fullWidth)
-        slideIn(mainBar, from: -24)
+        slideIn(mainBar, from: -16)
     }
 
     /// The items arrive one after another, from the side the page comes from.
     private func slideIn(_ bar: NSTouchBar, from distance: CGFloat) {
         for (index, id) in bar.itemIdentifiers.enumerated() {
             if let view = bar.item(forIdentifier: id)?.view {
-                Motion.enter(view, from: distance, delay: Double(index) * 0.025)
+                Motion.enter(view, from: distance, delay: min(Double(index) * 0.01, 0.05))
             }
         }
     }
@@ -706,7 +722,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         pageBar = bar
         pageVisibility = watchVisibility(of: bar)
         SystemTouchBar.present(bar, fullWidth: fullWidth || Prefs.shared.fullWidth)
-        slideIn(bar, from: 40)
+        slideIn(bar, from: 22)
     }
 
     @objc private func closePage() { openIsland() }
@@ -715,7 +731,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         stats.read(details: true)
         openPage([ID.system])
     }
-    @objc private func openDock() { openPage([ID.dockPage]) }
+    @objc private func openDock() {
+        openPage([ID.dockPage])
+        afterOpening { [weak self] in self?.dockPage.reload() }
+    }
     @objc private func openBanner() { openPage([ID.banner], fullWidth: true) }
 
     // MARK: Shelf
@@ -766,9 +785,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     }
 
     @objc private func openMore() {
-        updateCalendarLabel()
-        updateWeatherLabel()
         openPage([ID.scroll])
+        afterOpening { [weak self] in
+            self?.updateCalendarLabel()
+            self?.updateWeatherLabel()
+        }
     }
 
     // MARK: Refresh
@@ -784,6 +805,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         // These only cost anything while they are on the Touch Bar.
         if let statusView, statusView.window != nil { statusView.update() }
         if let dockView, dockView.window != nil { dockView.updateBadges() }
+        if dockPage.window != nil { dockPage.updateBadges() }
         if weatherButton.window != nil { updateWeatherLabel() }
     }
 

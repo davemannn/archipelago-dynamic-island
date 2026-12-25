@@ -110,7 +110,13 @@ struct SettingsView: View {
     // MARK: General
 
     private var general: some View {
-        Form {
+        previewed {
+            TouchBarPreview(page: .only([.timer, .memory, .clips]))
+            if prefs.saverMinutes > 0 {
+                Banner().frame(height: 30).accessibilityLabel("Screen saver preview")
+                    .transition(.opacity.combined(with: .scale(scale: 0.95)))
+            }
+        } form: {
             Section("Starting up") {
                 Toggle("Open \(appName) at login", isOn: Binding(
                     get: { opensAtLogin },
@@ -141,13 +147,11 @@ struct SettingsView: View {
             Section("Touch Bar screen saver") {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Show the name banner when the Mac is idle for")
-                    TimeButtons(minutes: $prefs.saverMinutes, presets: [0.5, 1, 2, 5, 10], range: 1...60, step: 1, never: true)
+                    TimeButtons(minutes: $prefs.saverMinutes, presets: [0.25, 0.5, 0.75, 1], range: 0.25...1, step: 0.25, never: true)
                 }
                 .padding(.vertical, 2)
-                Toggle("Keep the Touch Bar lit while it runs", isOn: $prefs.saverKeepLit)
-                    .disabled(prefs.saverMinutes == 0)
                 HStack {
-                    Text("Move the pointer, or touch the banner, to end it.")
+                    Text("Move the pointer, or touch the banner, to end it. macOS turns the Touch Bar off after about 75 seconds without input, and that ends it too.")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("Try it now") { Live.shared.previewSaver() }
@@ -172,7 +176,7 @@ struct SettingsView: View {
                 }
             }
         }
-        .formStyle(.grouped)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: prefs.saverMinutes > 0)
         .onReceive(NotificationCenter.default.publisher(
             for: NSApplication.didBecomeActiveNotification)) { _ in hasAccessibility = AXIsProcessTrusted() }
     }
@@ -180,87 +184,64 @@ struct SettingsView: View {
     // MARK: Themes
 
     private var look: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                Text("Themes colour both islands. Match my Mac follows light and dark mode and your accent colour.")
-                    .foregroundStyle(.secondary)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: 3), spacing: 18) {
-                    ForEach([Theme.system] + Theme.premade) { theme in
-                        ThemeCard(theme: theme, isOn: prefs.theme == theme.id) {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { prefs.theme = theme.id }
+        VStack(spacing: 0) {
+            pinned { TouchBarPreview(page: .main) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("Themes colour both islands. Match my Mac follows light and dark mode and your accent colour.")
+                        .foregroundStyle(.secondary)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: 3), spacing: 18) {
+                        ForEach([Theme.system] + Theme.premade) { theme in
+                            ThemeCard(theme: theme, isOn: prefs.theme == theme.id) {
+                                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { prefs.theme = theme.id }
+                            }
                         }
                     }
                 }
-                TouchBarPreview(place: .main)
+                .padding(20)
             }
-            .padding(20)
         }
     }
 
     // MARK: Touch Bar
 
     private var layout: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            preview(.main)
-            preview(.more)
-            Text("Drag to reorder. Main is the first page, and More is the page behind the … button.")
-                .foregroundStyle(.secondary)
-            List {
-                HStack {
-                    Image(systemName: "escape").frame(width: 24)
-                    Text("esc")
-                    Spacer()
-                    Text("Always first").foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            pinned { TouchBarPreview(page: .main) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    LayoutEditor { page in withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) { tab = page } }
+                    Toggle("Use the full width and hide the Control Strip while open", isOn: $prefs.fullWidth)
                 }
-                ForEach($prefs.slots) { $slot in
-                    HStack {
-                        Image(systemName: slot.widget.symbol).frame(width: 24)
-                        Text(slot.widget.name)
-                        Spacer()
-                        Picker(slot.widget.name, selection: $slot.place) {
-                            ForEach(Place.allCases, id: \.self) { Text($0.name).tag($0) }
-                        }
-                        .pickerStyle(.segmented).labelsHidden().frame(width: 170)
-                    }
-                }
-                .onMove { prefs.slots.move(fromOffsets: $0, toOffset: $1) }
-            }
-            .listStyle(.bordered(alternatesRowBackgrounds: true))
-            HStack {
-                Toggle("Use the full width and hide the Control Strip while open", isOn: $prefs.fullWidth)
-                Spacer()
-                Button("Reset layout") { prefs.resetLayout() }
+                .padding(20)
             }
         }
-        .padding()
     }
 
-    private func preview(_ place: Place) -> some View {
-        let hidden = place == .main ? TouchBarPreview.split(prefs).hidden : []
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(place == .main ? "Main page" : "More page, swipe to scroll").font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if !hidden.isEmpty {
-                    Label("No room for " + hidden.map(\.name).joined(separator: ", "), systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11)).foregroundStyle(.orange).lineLimit(1)
-                }
-            }
-            TouchBarPreview(place: place)
+    /// The preview stays in view above the settings it shows.
+    private func pinned<V: View>(@ViewBuilder _ content: () -> V) -> some View {
+        VStack(spacing: 8, content: content)
+            .padding(.horizontal, 20).padding(.vertical, 14)
+            .frame(maxWidth: .infinity)
+            .background(.primary.opacity(0.04))
+            .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private func previewed<P: View, V: View>(@ViewBuilder _ preview: () -> P, @ViewBuilder form: () -> V) -> some View {
+        VStack(spacing: 0) {
+            pinned(preview)
+            Form(content: form).formStyle(.grouped)
         }
     }
 
     // MARK: Banner
 
     private var banner: some View {
-        Form {
-            Section {
-                Banner().frame(height: 60).listRowInsets(EdgeInsets())
-            } footer: {
-                Text("Tap the banner anywhere for the next style. On the Touch Bar, open it with the paintbrush.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+        previewed {
+            Banner().frame(height: 60)
+            Text("Click the banner for the next style. On the Touch Bar, open it with the paintbrush.")
+                .font(.caption).foregroundStyle(.secondary)
+        } form: {
             Section {
                 TextField("Text", text: $prefs.bannerText, prompt: Text(Prefs.systemName))
                 Picker("Style", selection: $prefs.bannerStyle) {
@@ -274,13 +255,12 @@ struct SettingsView: View {
                 Toggle("L33t speak", isOn: $prefs.bannerLeet)
             }
         }
-        .formStyle(.grouped)
     }
 
     // MARK: Now playing
 
     private var music: some View {
-        Form {
+        previewed { TouchBarPreview(page: .only([.previous, .media, .next])) } form: {
             Section {
                 Toggle("Show album art", isOn: $prefs.showArt)
                 Toggle("Show moving bars while music plays", isOn: $prefs.showBars)
@@ -294,13 +274,12 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .formStyle(.grouped)
     }
 
     // MARK: Dock
 
     private var dock: some View {
-        Form {
+        previewed { TouchBarPreview(page: .dock) } form: {
             Section {
                 Toggle("Show Finder", isOn: $prefs.dockFinder)
                 Toggle("Show Trash", isOn: $prefs.dockTrash)
@@ -315,13 +294,12 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .formStyle(.grouped)
     }
 
     // MARK: Status and weather
 
     private var status: some View {
-        Form {
+        previewed { TouchBarPreview(page: .only([.status, .weather])) } form: {
             Section("Status widget") {
                 Toggle("Date", isOn: $prefs.statusDate)
                 Toggle("Clock", isOn: $prefs.statusClock)
@@ -330,14 +308,13 @@ struct SettingsView: View {
             }
             Section("Weather widget") { CityPicker(prefs: prefs) }
         }
-        .formStyle(.grouped)
     }
 
     // MARK: Screen island
 
     private var screen: some View {
         VStack(spacing: 0) {
-            ScreenIslandPreview().padding(.horizontal, 20).padding(.top, 14)
+            pinned { ScreenIslandPreview() }
             screenOptions
         }
     }
@@ -395,7 +372,7 @@ private struct CityPicker: View {
             }
             .buttonStyle(.link)
         }
-        Text("The search and the city's position go to open-meteo.com. Nothing is sent until you choose a city here. Then set Weather to Main or More under Touch Bar.")
+        Text("The search and the city's position go to open-meteo.com. Nothing is sent until you choose a city here. Then drag Weather onto a page under Touch Bar.")
             .font(.caption).foregroundStyle(.secondary)
     }
 

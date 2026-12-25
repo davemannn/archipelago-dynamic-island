@@ -1,4 +1,6 @@
 // The Touch Bar screen saver: after a while without input, the name banner takes over.
+// macOS dims the Touch Bar after 60 seconds without input and turns it off at about 75. Setting the
+// dimming step and declaring user activity don't prevent it, and synthetic events don't wake it again.
 import AppKit
 
 @MainActor
@@ -8,9 +10,6 @@ final class Saver {
     private(set) var isRunning = false
     private var monitor: Any?
     private var isPreview = false
-
-    private static let library = dlopen(
-        "/System/Library/PrivateFrameworks/DFRFoundation.framework/DFRFoundation", RTLD_LAZY)
 
     /// Seconds since the last key, click, touch or pointer movement.
     static var idleSeconds: Double {
@@ -25,7 +24,6 @@ final class Saver {
                 end()
             } else {
                 if idle > 5 { isPreview = false }
-                if Prefs.shared.saverKeepLit { Self.keepLit() }
             }
             return
         }
@@ -44,7 +42,6 @@ final class Saver {
     private func begin() {
         guard !isRunning else { return }
         isRunning = true
-        if Prefs.shared.saverKeepLit { Self.keepLit() }
         start()
         // Ends at once when the pointer moves. Keys are noticed at the next refresh.
         monitor = NSEvent.addGlobalMonitorForEvents(
@@ -60,12 +57,5 @@ final class Saver {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         stop()
-    }
-
-    /// Asks the Touch Bar for full brightness. Private API, skipped if missing.
-    private static func keepLit() {
-        guard let symbol = dlsym(library, "DFRSetDimmingStep") else { return }
-        typealias SetStep = @convention(c) (Int64, Double) -> Void
-        unsafeBitCast(symbol, to: SetStep.self)(0, 0.3)
     }
 }

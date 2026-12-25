@@ -142,7 +142,6 @@ final class DockView: NSScrollView {
             center.addObserver(self, selector: #selector(reload), name: name, object: nil)
         }
         reload()
-        updateBadges()
     }
     required init?(coder: NSCoder) { nil }
 
@@ -166,8 +165,7 @@ final class DockView: NSScrollView {
                     NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser
                         .appendingPathComponent(".Trash"))
                 }
-                trash.image = NSImage(named: NSImage.trashFullName)?.copy() as? NSImage
-                trash.image?.size = NSSize(width: 24, height: 24)
+                trash.image = NSImage(named: NSImage.trashFullName)?.shrunk(to: 24)
                 trash.show(running: false, front: false)
                 trash.show(badge: nil)
                 stack.addArrangedSubview(trash)

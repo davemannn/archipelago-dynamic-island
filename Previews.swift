@@ -6,23 +6,21 @@ import SwiftUI
 
 /// Draws the Touch Bar to scale from the same widths and order the real one uses.
 struct TouchBarPreview: View {
+    enum Page: Equatable { case main, more, dock, only([Widget]) }
     @ObservedObject private var prefs = Prefs.shared
-    @ObservedObject private var themes = Themes.shared
-    @ObservedObject private var music = NowPlaying.shared
-    @ObservedObject private var stats = SystemStats.shared
-    let place: Place
-    private let barWidth: CGFloat = 1085
+    let page: Page
 
-    private var strip: CGFloat { prefs.fullWidth ? 0 : 304 }
+    /// Just a few buttons get a shorter, larger bar.
+    private var barWidth: CGFloat { if case .only = page { return 620 } else { return 1085 } }
+    private var hasStrip: Bool { if case .only = page { return false } else { return !prefs.fullWidth } }
 
     /// What fits, and what macOS would leave off.
-    static func split(_ prefs: Prefs) -> (shown: [Widget], hidden: [Widget]) {
-        let hasMore = !prefs.widgets(in: .more).isEmpty
-        var used: CGFloat = 48 + (hasMore ? 52 : 0)
+    static func split(_ slots: [WidgetSlot], available: CGFloat) -> (shown: [Widget], hidden: [Widget]) {
+        var used: CGFloat = 48 + (slots.contains { $0.place == .more } ? 52 : 0)
         var shown: [Widget] = [], hidden: [Widget] = []
-        for widget in prefs.widgets(in: .main) {
+        for widget in slots.filter({ $0.place == .main }).map(\.widget) {
             used += widget.width + 8
-            if used <= prefs.fit.available && hidden.isEmpty { shown.append(widget) } else { hidden.append(widget) }
+            if used <= available && hidden.isEmpty { shown.append(widget) } else { hidden.append(widget) }
         }
         return (shown, hidden)
     }
@@ -31,22 +29,25 @@ struct TouchBarPreview: View {
         GeometryReader { area in
             let scale = area.size.width / (barWidth + 20)
             HStack(spacing: 8) {
-                if place == .main {
-                    key(48) { Text("esc") }
-                    ForEach(Self.split(prefs).shown) { item($0).transition(.scale(scale: 0.6).combined(with: .opacity)) }
-                    if !prefs.widgets(in: .more).isEmpty { key(44) { Image(systemName: "ellipsis") } }
+                switch page {
+                case .main:
+                    BarKey(width: 48) { Text("esc") }
+                    row(Self.split(prefs.slots, available: prefs.available).shown)
+                    if !prefs.widgets(in: .more).isEmpty { BarKey(width: 44) { Image(systemName: "ellipsis") } }
                     Spacer(minLength: 0)
-                } else {
-                    key(44) { Image(systemName: "chevron.left") }
-                    Color.clear.overlay(alignment: .leading) {
-                        HStack(spacing: 8) {
-                            ForEach(prefs.widgets(in: .more)) { item($0).transition(.scale(scale: 0.6).combined(with: .opacity)) }
-                        }
-                        .fixedSize()
-                    }
-                    .clipped()
+                case .more:
+                    BarKey(width: 44) { Image(systemName: "chevron.left") }
+                    Color.clear.overlay(alignment: .leading) { HStack(spacing: 8) { row(prefs.widgets(in: .more)) }.fixedSize() }
+                        .clipped()
+                case .dock:
+                    BarKey(width: 44) { Image(systemName: "chevron.left") }
+                    Color.clear.overlay(alignment: .leading) { DockPicture(limit: 30).fixedSize() }.clipped()
+                case .only(let widgets):
+                    Spacer(minLength: 0)
+                    ForEach(widgets) { WidgetPicture(widget: $0, isSample: true) }
+                    Spacer(minLength: 0)
                 }
-                if !prefs.fullWidth { controlStrip.transition(.move(edge: .trailing).combined(with: .opacity)) }
+                if hasStrip { controlStrip.transition(.move(edge: .trailing).combined(with: .opacity)) }
             }
             .frame(width: barWidth, height: 30)
             .padding(.horizontal, 10).padding(.vertical, 7)
@@ -59,17 +60,103 @@ struct TouchBarPreview: View {
         .aspectRatio((barWidth + 20) / 44, contentMode: .fit)
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Preview of the \(place.name) page: "
-            + prefs.widgets(in: place).map(\.name).joined(separator: ", "))
+        .accessibilityLabel("Preview of the Touch Bar")
     }
 
-    private var grey: Color { Color(nsColor: themes.current.button ?? NSColor(white: 0.21, alpha: 1)) }
+    private func row(_ widgets: [Widget]) -> some View {
+        ForEach(widgets) { WidgetPicture(widget: $0).transition(.scale(scale: 0.6).combined(with: .opacity)) }
+    }
 
-    private func key<V: View>(_ width: CGFloat, _ color: Color? = nil, @ViewBuilder _ content: () -> V) -> some View {
+    private var controlStrip: some View {
+        HStack(spacing: 0) {
+            Image(systemName: "chevron.compact.left").frame(width: 18)
+            ForEach(["sun.max.fill", "speaker.wave.2.fill", "speaker.slash.fill", "circle.hexagongrid.fill"], id: \.self) {
+                Image(systemName: $0).frame(maxWidth: .infinity)
+            }
+        }
+        .font(.system(size: 14)).foregroundStyle(.white.opacity(0.75))
+        .frame(width: 296, height: 30)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color(white: 0.17)))
+    }
+}
+
+/// One Touch Bar button, drawn at its real size.
+struct BarKey<Content: View>: View {
+    @ObservedObject private var themes = Themes.shared
+    let width: CGFloat
+    var color: Color?
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
         content().font(.system(size: 15)).foregroundStyle(.white).lineLimit(1)
             .padding(.horizontal, 6)
             .frame(width: width, height: 30)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(color ?? grey))
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(color ?? .barGrey))
+    }
+}
+
+extension Color {
+    @MainActor static var barGrey: Color {
+        Color(nsColor: Themes.shared.current.button ?? NSColor(white: 0.21, alpha: 1))
+    }
+}
+
+/// The Dock as it looks on the Touch Bar.
+struct DockPicture: View {
+    @ObservedObject private var prefs = Prefs.shared
+    let limit: Int
+    @State private var badges: [String: String] = [:]
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(DockReader.apps(finder: prefs.dockFinder, onlyRunning: prefs.dockOnlyRunning).prefix(limit), id: \.url) { app in
+                Image(nsImage: DockReader.icon(for: app.url)).resizable().frame(width: 26, height: 26)
+                    .frame(width: 36, height: 30)
+                    .overlay(alignment: .bottom) {
+                        if app.isRunning {
+                            Capsule().fill(app.isFront ? Color.accentColor : .white).frame(width: app.isFront ? 10 : 2.5, height: 2.5)
+                        }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if prefs.dockBadges, let badge = badges[app.name] {
+                            Text(badge).font(.system(size: 9, weight: .semibold)).foregroundStyle(.white)
+                                .padding(.horizontal, 3).frame(minWidth: 12, minHeight: 12)
+                                .background(Capsule().fill(.red))
+                                .transition(.scale)
+                        }
+                    }
+                    .transition(.scale(scale: 0.5).combined(with: .opacity))
+            }
+            if prefs.dockTrash {
+                Image(nsImage: NSImage(named: NSImage.trashFullName) ?? NSImage()).resizable()
+                    .frame(width: 24, height: 24).frame(width: 36, height: 30)
+                    .transition(.scale(scale: 0.5).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.35, dampingFraction: 0.8),
+                   value: [prefs.dockFinder, prefs.dockTrash, prefs.dockOnlyRunning, prefs.dockBadges])
+        .onAppear { badges = DockReader.badges() }
+    }
+}
+
+/// A widget as it looks on the Touch Bar, with the current values in it.
+struct WidgetPicture: View {
+    @ObservedObject private var prefs = Prefs.shared
+    @ObservedObject private var themes = Themes.shared
+    @ObservedObject private var music = NowPlaying.shared
+    @ObservedObject private var stats = SystemStats.shared
+    let widget: Widget
+    /// Shows a made-up song when nothing is playing, so the settings have something to change.
+    var isSample = false
+
+    private var usesSample: Bool { isSample && music.player == nil }
+    private var artColor: NSColor? { usesSample ? .systemPurple : music.tint }
+    private var showsBars: Bool { prefs.showBars && (music.isPlaying || usesSample) }
+
+    var body: some View { item(widget) }
+
+    private func key<V: View>(_ width: CGFloat, _ color: Color? = nil, @ViewBuilder _ content: @escaping () -> V) -> some View {
+        BarKey(width: width, color: color, content: content)
     }
 
     private func labelled(_ symbol: String, _ text: String) -> some View {
@@ -84,17 +171,20 @@ struct TouchBarPreview: View {
                     if prefs.showArt, let art = music.art {
                         Image(nsImage: art).resizable().frame(width: 24, height: 24)
                             .clipShape(RoundedRectangle(cornerRadius: 5))
+                    } else if prefs.showArt && usesSample {
+                        RoundedRectangle(cornerRadius: 5).frame(width: 24, height: 24)
+                            .foregroundStyle(LinearGradient(colors: [.orange, .pink, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
                     } else {
                         Image(systemName: "music.note")
                     }
-                    Text(music.player == nil ? "Nothing playing" : music.line).truncationMode(.tail)
+                    Text(usesSample ? "Sample song · Artist" : music.player == nil ? "Nothing playing" : music.line).truncationMode(.tail)
                     Spacer(minLength: 0)
                 }
                 .font(.system(size: 15)).foregroundStyle(.white).lineLimit(1)
                 .padding(.horizontal, 7).frame(height: 30)
                 .background(RoundedRectangle(cornerRadius: 6).fill(tint))
-                if prefs.showBars && music.isPlaying {
-                    Bars(isMoving: true, color: prefs.tintFromArt ? music.tint ?? .white : .white)
+                if showsBars {
+                    Bars(isMoving: true, color: prefs.tintFromArt ? artColor ?? .white : .white)
                         .frame(width: 16, height: 16)
                 }
             }
@@ -123,18 +213,14 @@ struct TouchBarPreview: View {
             }
             .font(.system(size: 14)).foregroundStyle(.white).fixedSize()
         case .dock:
-            HStack(spacing: 2) {
-                ForEach(DockReader.apps(finder: prefs.dockFinder, onlyRunning: prefs.dockOnlyRunning).prefix(8), id: \.url) {
-                    Image(nsImage: DockReader.icon(for: $0.url)).resizable().frame(width: 26, height: 26).frame(width: 35)
-                }
-            }
+            DockPicture(limit: 8)
             .frame(width: widget.width, alignment: .leading).clipped()
         default: key(widget.width) { Image(systemName: widget.symbol) }
         }
     }
 
     private var tint: Color {
-        guard prefs.tintFromArt, let color = music.tint?.blended(withFraction: 0.55, of: .black) else { return grey }
+        guard prefs.tintFromArt, let color = artColor?.blended(withFraction: 0.55, of: .black) else { return .barGrey }
         return Color(nsColor: color)
     }
 
@@ -149,18 +235,6 @@ struct TouchBarPreview: View {
         case "heat": return stats.temperature.map { "\(Int($0.rounded()))°C" } ?? cpu
         default: return cpu + "  " + ram
         }
-    }
-
-    private var controlStrip: some View {
-        HStack(spacing: 0) {
-            Image(systemName: "chevron.compact.left").frame(width: 18)
-            ForEach(["sun.max.fill", "speaker.wave.2.fill", "speaker.slash.fill", "circle.hexagongrid.fill"], id: \.self) {
-                Image(systemName: $0).frame(maxWidth: .infinity)
-            }
-        }
-        .font(.system(size: 14)).foregroundStyle(.white.opacity(0.75))
-        .frame(width: 296, height: 30)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color(white: 0.17)))
     }
 }
 
@@ -210,10 +284,8 @@ struct ScreenIslandPreview: View {
     }
 
     private func setOpen(_ open: Bool) {
-        withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
-            model.isOpen = open
-            model.size = open ? IslandModel.openSize : ScreenIsland.restingSize
-        }
+        guard open != model.isOpen || !open else { return }
+        model.animate(open: open, size: open ? IslandModel.openSize : ScreenIsland.restingSize)
     }
 
     private func resize() { if !model.isOpen { setOpen(false) } }

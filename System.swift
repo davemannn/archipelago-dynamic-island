@@ -113,6 +113,27 @@ enum Wifi {
 
 // MARK: - Dock
 
+extension NSImage {
+    /// A small picture of exactly the size needed, at double resolution.
+    func shrunk(to side: CGFloat) -> NSImage {
+        let size = NSSize(width: side, height: side)
+        guard let pixels = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(side * 2), pixelsHigh: Int(side * 2), bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0) else { return self }
+        pixels.size = size               // before the context is made, so it draws at double size
+        guard let context = NSGraphicsContext(bitmapImageRep: pixels) else { return self }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        context.imageInterpolation = .high
+        draw(in: NSRect(origin: .zero, size: size))
+        NSGraphicsContext.restoreGraphicsState()
+        let small = NSImage(size: size)
+        small.addRepresentation(pixels)
+        return small
+    }
+}
+
 struct DockApp: Equatable {
     let url: URL
     let bundleID: String?
@@ -127,8 +148,9 @@ enum DockReader {
 
     static func icon(for url: URL) -> NSImage {
         if let icon = icons[url] { return icon }
-        let icon = NSWorkspace.shared.icon(forFile: url.path)
-        icon.size = NSSize(width: 26, height: 26)
+        let full = NSWorkspace.shared.icon(forFile: url.path)
+        // Shrunk once here. Drawing the full icons made the Dock page stutter as it opened.
+        let icon = full.shrunk(to: 26)
         icons[url] = icon
         return icon
     }

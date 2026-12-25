@@ -29,6 +29,17 @@ enum Widget: String, CaseIterable, Identifiable {
         }
     }
 
+    var shortName: String {
+        switch self {
+        case .memory: return "System"
+        case .apps: return "Dock button"
+        case .dock: return "Dock icons"
+        case .controls: return "Bright. + volume"
+        case .status: return "Status"
+        default: return name
+        }
+    }
+
     var symbol: String {
         switch self {
         case .media: return "music.note"
@@ -131,8 +142,8 @@ final class Prefs: ObservableObject {
     @Published var theme = load("theme", "system") { didSet { save("theme", theme); Themes.shared.reload() } }
 
     // Screen saver. Zero minutes means never.
-    @Published var saverMinutes = load("saverMinutes", 1.0) { didSet { save("saverMinutes", saverMinutes) } }
-    @Published var saverKeepLit = load("saverKeepLit", true) { didSet { save("saverKeepLit", saverKeepLit) } }
+    // macOS turns the Touch Bar off after about 75 seconds, so a longer wait would never show.
+    @Published var saverMinutes = min(1, load("saverMinutes", 0.5)) { didSet { save("saverMinutes", saverMinutes) } }
 
     // Tools
     /// What the system button shows: "both", "cpu", "memory" or "heat".
@@ -189,17 +200,25 @@ final class Prefs: ObservableObject {
         slots.filter { $0.place == place }.map(\.widget)
     }
 
-    func resetLayout() {
-        slots = Widget.allCases.map { WidgetSlot(widget: $0, place: $0.defaultPlace) }
+    /// Ready-made layouts. Anything not on the main page goes to its usual place behind it.
+    static let layouts: [(name: String, symbol: String, main: [Widget])] = [
+        ("Everyday", "house", [.media, .next, .timer, .memory, .clips, .apps]),
+        ("Music", "music.note", [.previous, .media, .next, .controls, .timer]),
+        ("Work", "briefcase", [.calendar, .timer, .clips, .shelf, .awake, .apps]),
+        ("Monitor", "cpu", [.memory, .battery, .status, .apps]),
+    ]
+
+    static func slots(main: [Widget]) -> [WidgetSlot] {
+        main.map { WidgetSlot(widget: $0, place: .main) }
+            + Widget.allCases.filter { !main.contains($0) }.map {
+                WidgetSlot(widget: $0, place: $0.defaultPlace == .off ? .off : .more)
+            }
     }
 
-    /// Room needed on the main page, and room there is, in points.
-    var fit: (needed: CGFloat, available: CGFloat) {
-        var widths = widgets(in: .main).map(\.width)
-        if !widgets(in: .more).isEmpty { widths.append(44) }
-        let needed = widths.reduce(48) { $0 + 8 + $1 }
-        return (needed, fullWidth ? 1000 : 700)
-    }
+    func resetLayout() { slots = Self.slots(main: Self.layouts[0].main) }
+
+    /// Room on the main page, in points.
+    var available: CGFloat { fullWidth ? 1000 : 700 }
 
     private func save(_ key: String, _ value: Any) {
         UserDefaults.standard.set(value, forKey: key)

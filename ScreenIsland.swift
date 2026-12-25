@@ -29,8 +29,30 @@ final class IslandModel: ObservableObject {
     @Published var size = CGSize(width: 90, height: 5)
     @Published var showsShelf = false
     @Published var isOfferingDrop = false    // a file is being dragged somewhere
+    @Published var isSettled = false         // open, and done moving
     @Published var isDropTarget = false      // and it is over the island now
     static let openSize = CGSize(width: 500, height: 166)
+    static let opening = Animation.spring(response: 0.28, dampingFraction: 0.84)
+    static let closing = Animation.spring(response: 0.22, dampingFraction: 1)
+    private var settle: DispatchWorkItem?
+
+    /// Opens or closes, then starts the banner and the slower work once everything is in place.
+    func animate(open: Bool, size: CGSize, then done: @escaping () -> Void = {}) {
+        settle?.cancel()
+        isSettled = false
+        withAnimation(open ? Self.opening : Self.closing) {
+            isOpen = open
+            self.size = size
+        }
+        guard open else { return }
+        let work = DispatchWorkItem { [weak self] in
+            withAnimation(.easeOut(duration: 0.25)) { self?.isSettled = true }
+            done()
+        }
+        settle = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.42, execute: work)
+    }
+
     let isPreview: Bool
     init(isPreview: Bool = false) { self.isPreview = isPreview }
 }
@@ -137,12 +159,12 @@ final class ScreenIsland {
             openCheck = timer
         }
         if open {
-            Live.shared.willOpen()
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
         }
         // Make room first, then animate inside it.
         if open { place(IslandModel.openSize) }
-        withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) { model.isOpen = open }
+        // Reading the calendar and the player is slow, so it waits for the movement to finish.
+        model.animate(open: open, size: open ? IslandModel.openSize : resting) { Live.shared.willOpen() }
         update()
     }
 
@@ -193,19 +215,21 @@ final class ScreenIsland {
         return CGSize(width: 90, height: 5)
     }
 
+    private var resting: CGSize { model.isOfferingDrop ? CGSize(width: 260, height: 34) : Self.restingSize }
+
     private func resize() {
-        let rest = model.isOfferingDrop ? CGSize(width: 260, height: 34) : Self.restingSize
-        let target = model.isOpen ? IslandModel.openSize : rest
+        let target = model.isOpen ? IslandModel.openSize : resting
         guard model.size != target || panel?.frame.size != target else { return }
         // The window only stays larger than the island while it animates, so it never
         // blocks clicks on the menu bar.
-        place(CGSize(width: max(target.width, model.size.width),
-                     height: max(target.height, model.size.height)))
-        withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) { model.size = target }
+        let now = panel?.frame.size ?? .zero
+        place(CGSize(width: max(target.width, model.size.width, now.width),
+                     height: max(target.height, model.size.height, now.height)))
+        if model.size != target { withAnimation(IslandModel.opening) { model.size = target } }
         shrink?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.place(target) }
         shrink = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
     }
 
     private func place(_ size: CGSize) {
@@ -229,7 +253,7 @@ final class ScreenIsland {
             self.setOpen(isInside)
         }
         hoverCheck = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + (model.isOpen ? 0.35 : 0.12), execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (model.isOpen ? 0.2 : 0.06), execute: work)
     }
 
     private func makePanel() -> Panel {
@@ -305,6 +329,7 @@ struct IslandView: View {
     @ObservedObject private var shelf = Shelf.shared
     @ObservedObject private var themes = Themes.shared
     @Namespace private var space
+    static let bannerHeight: CGFloat = 92
     let tap: () -> Void
 
     private var tint: Color {
@@ -317,7 +342,7 @@ struct IslandView: View {
                            startPoint: .top, endPoint: .bottom)
             if model.isOpen {
                 Group { if model.showsShelf && prefs.shelf { shelfPage } else { open } }
-                    .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .top)))
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
             } else {
                 resting.transition(.opacity)
             }
@@ -381,7 +406,7 @@ struct IslandView: View {
     /// Nothing is playing, so the name gets the whole wall. Tap it for another style.
     private var idle: some View {
         VStack(spacing: 10) {
-            Banner().frame(height: 92)
+            Banner(isMoving: model.isSettled).frame(height: Self.bannerHeight)
             tools
         }
         .padding(.horizontal, 28)
@@ -394,8 +419,8 @@ struct IslandView: View {
         HStack(alignment: .center, spacing: 18) {
             artwork(side: 104, radius: 14)
                 .background {
-                    if prefs.screenGlow, let art = music.art {
-                        Image(nsImage: art).resizable().blur(radius: 28).opacity(0.55).scaleEffect(1.25)
+                    if prefs.screenGlow, model.isSettled, let art = music.art {
+                        Image(nsImage: art).resizable().blur(radius: 28).opacity(0.55).scaleEffect(1.25).transition(.opacity)
                     }
                 }
                 .onTapGesture { music.openPlayer() }

@@ -62,6 +62,27 @@ enum BannerArt {
         return String(text.map { swaps[Character($0.lowercased())] ?? $0 })
     }
 
+    // The last few pictures, so opening the banner again draws nothing.
+    @MainActor private static var recent: [(key: String, tile: CGImage)] = []
+
+    @MainActor static func cached(_ text: String, _ style: BannerStyle, _ paint: BannerPaint, height: CGFloat) -> CGImage? {
+        let key = "\(text)|\(style.rawValue)|\(paint.rawValue)|\(height)"
+        if let hit = recent.first(where: { $0.key == key }) { return hit.tile }
+        guard let tile = tile(text, style, paint, height: height) else { return nil }
+        recent.append((key, tile))
+        if recent.count > 4 { recent.removeFirst() }
+        return tile
+    }
+
+    /// Draws what the islands need next, away from any animation.
+    @MainActor static func prepare() {
+        let prefs = Prefs.shared
+        for height in [IslandView.bannerHeight, 30] {
+            _ = cached(prefs.bannerShown, BannerStyle(rawValue: prefs.bannerStyle) ?? .bubble,
+                       BannerPaint(rawValue: prefs.bannerPaint) ?? .neon, height: height)
+        }
+    }
+
     /// One repeat of the banner, as wide as it needs to be.
     static func tile(_ text: String, _ style: BannerStyle, _ paint: BannerPaint,
                      height: CGFloat, scale: CGFloat = 2) -> CGImage? {
@@ -607,7 +628,17 @@ final class BannerView: NSView {
     /// Replaces "next style" when set.
     var tap: (() -> Void)?
 
-    init() {
+    /// False shows a still picture. Set it once whatever holds the banner has finished opening.
+    private(set) var isMoving: Bool
+
+    func startMoving() {
+        guard !isMoving else { return }
+        isMoving = true
+        if tileWidth > 0 { move() }
+    }
+
+    init(isMoving: Bool = true) {
+        self.isMoving = isMoving
         super.init(frame: NSRect(x: 0, y: 0, width: 300, height: 30))
         wantsLayer = true
         layer?.masksToBounds = true
@@ -622,7 +653,11 @@ final class BannerView: NSView {
     required init?(coder: NSCoder) { nil }
 
     override func layout() { super.layout(); update() }
-    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); made = ""; update() }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow()
+        // SwiftUI moves the view while it closes. Only start over if the movement was lost.
+        if strip.animation(forKey: "scroll") == nil { made = "" }
+        update()
+    }
     override func accessibilityPerformPress() -> Bool { tapped(); return true }
 
     @objc private func tapped() { if let tap { tap() } else { nextStyle() } }
@@ -643,14 +678,14 @@ final class BannerView: NSView {
         made = key
         let style = BannerStyle(rawValue: prefs.bannerStyle) ?? .bubble
         let paint = BannerPaint(rawValue: prefs.bannerPaint) ?? .neon
-        guard let tile = BannerArt.tile(text, style, paint, height: bounds.height) else { return }
+        guard let tile = BannerArt.cached(text, style, paint, height: bounds.height) else { return }
         setAccessibilityLabel("Banner: \(text). Tap for another style")
         tileWidth = CGFloat(tile.width) / 2
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         strip.sublayers?.forEach { $0.removeFromSuperlayer() }
-        for index in 0..<(Int(bounds.width / tileWidth) + 2) {
+        for index in 0..<(Int(bounds.width / tileWidth) + 3) {
             let copy = CALayer()
             copy.contents = tile
             copy.contentsScale = 2
@@ -659,14 +694,16 @@ final class BannerView: NSView {
         }
         strip.position = .zero
         CATransaction.commit()
-        move(style, speed: CGFloat(prefs.bannerSpeed))
+        if isMoving { move() }
     }
 
-    private func move(_ style: BannerStyle, speed: CGFloat) {
+    private func move() {
+        let style = BannerStyle(rawValue: Prefs.shared.bannerStyle) ?? .bubble
+        let speed = max(10, CGFloat(Prefs.shared.bannerSpeed))
         strip.removeAllAnimations()
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         let scroll = CAKeyframeAnimation(keyPath: "position.x")
-        scroll.duration = Double(tileWidth / max(10, speed))
+        scroll.duration = Double(tileWidth / speed)
         scroll.repeatCount = .infinity
         scroll.isRemovedOnCompletion = false
         if style == .pixel {                     // steps, like an LED sign
@@ -674,7 +711,16 @@ final class BannerView: NSView {
             scroll.values = stride(from: 0, to: tileWidth, by: step).map { -$0 }
             scroll.calculationMode = .discrete
         } else {
-            scroll.values = [0, -tileWidth]
+            // Picks up speed first, then carries on from there without a jump.
+            let ramp = 0.8, start = min(speed * CGFloat(ramp) / 2, tileWidth)
+            let ease = CABasicAnimation(keyPath: "position.x")
+            ease.fromValue = 0
+            ease.toValue = -start
+            ease.duration = ramp
+            ease.timingFunction = CAMediaTimingFunction(controlPoints: 1 / 3, 0, 2 / 3, 1 / 3)
+            strip.add(ease, forKey: "ease")
+            scroll.values = [-start, -start - tileWidth]
+            scroll.beginTime = strip.convertTime(CACurrentMediaTime(), from: nil) + ramp
         }
         strip.add(scroll, forKey: "scroll")
         if style == .glitch {                    // a small, slow twitch; no flashing
@@ -691,6 +737,7 @@ final class BannerView: NSView {
 }
 
 struct Banner: NSViewRepresentable {
-    func makeNSView(context: Context) -> BannerView { BannerView() }
-    func updateNSView(_ view: BannerView, context: Context) {}
+    var isMoving = true
+    func makeNSView(context: Context) -> BannerView { BannerView(isMoving: isMoving) }
+    func updateNSView(_ view: BannerView, context: Context) { if isMoving { view.startMoving() } }
 }

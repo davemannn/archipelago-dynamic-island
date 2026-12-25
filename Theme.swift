@@ -87,12 +87,12 @@ enum Motion {
     static var isReduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     private static func spring(_ key: String, from: Any, to: Any, delay: Double = 0,
-                               bounce: CGFloat = 22) -> CASpringAnimation {
+                               bounce: CGFloat = 22, stiffness: CGFloat = 320) -> CASpringAnimation {
         let animation = CASpringAnimation(keyPath: key)
         animation.fromValue = from
         animation.toValue = to
         animation.mass = 1
-        animation.stiffness = 320
+        animation.stiffness = stiffness
         animation.damping = bounce
         animation.duration = min(animation.settlingDuration, 0.9)
         animation.beginTime = CACurrentMediaTime() + delay
@@ -104,10 +104,10 @@ enum Motion {
     static func enter(_ view: NSView, from distance: CGFloat, delay: Double = 0) {
         guard !isReduced else { return }
         view.wantsLayer = true
-        view.layer?.add(spring("transform.translation.x", from: distance, to: 0, delay: delay), forKey: "enter")
+        view.layer?.add(spring("transform.translation.x", from: distance, to: 0, delay: delay, bounce: 46, stiffness: 700), forKey: "enter")
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = 0
-        fade.duration = 0.22
+        fade.duration = 0.12
         fade.beginTime = CACurrentMediaTime() + delay
         fade.fillMode = .backwards
         view.layer?.add(fade, forKey: "fade")
