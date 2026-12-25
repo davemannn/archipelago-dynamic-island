@@ -2,13 +2,37 @@
 import AppKit
 
 /// Something that can sit on the Touch Bar.
-enum Widget: String, CaseIterable, Identifiable {
+enum Widget: Hashable, Identifiable {
     case media, previous, next, timer, memory, clips, apps, dock
     case banner, shelf, battery, awake, calendar, controls, status, weather
+    case custom(String)          // one of the user's own, by its id
+
+    static let builtIn: [Widget] = [
+        .media, .previous, .next, .timer, .memory, .clips, .apps, .dock,
+        .banner, .shelf, .battery, .awake, .calendar, .controls, .status, .weather,
+    ]
+
+    /// The name used in the saved layout.
+    var rawValue: String {
+        if case .custom(let id) = self { return "custom-" + id }
+        return String(describing: self)
+    }
+
+    init?(rawValue: String) {
+        if rawValue.hasPrefix("custom-") { self = .custom(String(rawValue.dropFirst(7))); return }
+        guard let match = Self.builtIn.first(where: { $0.rawValue == rawValue }) else { return nil }
+        self = match
+    }
 
     var id: String { rawValue }
 
-    var name: String {
+    /// The user's own button behind this, if it is one.
+    @MainActor var custom: CustomButton? {
+        guard case .custom(let id) = self else { return nil }
+        return Prefs.shared.buttons.first { $0.id == id }
+    }
+
+    @MainActor var name: String {
         switch self {
         case .media: return "Now playing"
         case .previous: return "Previous track"
@@ -26,10 +50,11 @@ enum Widget: String, CaseIterable, Identifiable {
         case .controls: return "Brightness and volume"
         case .status: return "Status (clock, Wi-Fi, battery)"
         case .weather: return "Weather"
+        case .custom: return custom?.name ?? "Button"
         }
     }
 
-    var shortName: String {
+    @MainActor var shortName: String {
         switch self {
         case .memory: return "System"
         case .apps: return "Dock button"
@@ -40,7 +65,7 @@ enum Widget: String, CaseIterable, Identifiable {
         }
     }
 
-    var symbol: String {
+    @MainActor var symbol: String {
         switch self {
         case .media: return "music.note"
         case .previous: return "backward.fill"
@@ -58,13 +83,14 @@ enum Widget: String, CaseIterable, Identifiable {
         case .controls: return "slider.horizontal.3"
         case .status: return "clock"
         case .weather: return "cloud.sun"
+        case .custom: return custom?.shownSymbol ?? "questionmark"
         }
     }
 
     var defaultPlace: Place {
         switch self {
         case .media, .next, .timer, .memory, .clips, .apps: return .main
-        case .banner, .shelf, .battery, .awake, .calendar, .controls, .status: return .more
+        case .banner, .shelf, .battery, .awake, .calendar, .controls, .status, .custom: return .more
         case .previous, .dock, .weather: return .off
         }
     }
@@ -84,6 +110,7 @@ enum Widget: String, CaseIterable, Identifiable {
         case .calendar: return 170
         case .controls: return 96
         case .status: return 190
+        case .custom: return custom?.width ?? 44
         }
     }
 }
@@ -103,16 +130,21 @@ private func load<T>(_ key: String, _ fallback: T) -> T {
     UserDefaults.standard.object(forKey: key) as? T ?? fallback
 }
 
+private func loadButtons() -> [CustomButton] {
+    (try? JSONDecoder().decode([CustomButton].self, from: load("buttons", Data()))) ?? []
+}
+
 private func loadSlots() -> [WidgetSlot] {
+    let known = Set(Widget.builtIn + loadButtons().map { .custom($0.id) })
     let saved: [WidgetSlot] = load("slots", [String]()).compactMap {
         let parts = $0.split(separator: ":").map(String.init)
-        guard parts.count == 2, let widget = Widget(rawValue: parts[0]),
+        guard parts.count == 2, let widget = Widget(rawValue: parts[0]), known.contains(widget),
               let place = Place(rawValue: parts[1]) else { return nil }
         return WidgetSlot(widget: widget, place: place)
     }
     // Widgets added in a later version go first in their default place, so they get noticed.
     var slots = saved
-    for widget in Widget.allCases.reversed() where !saved.contains(where: { $0.widget == widget }) {
+    for widget in (Widget.builtIn + loadButtons().map { .custom($0.id) }).reversed() where !saved.contains(where: { $0.widget == widget }) {
         let place = widget.defaultPlace
         slots.insert(WidgetSlot(widget: widget, place: place),
                      at: slots.firstIndex { $0.place == place } ?? slots.count)
@@ -128,6 +160,9 @@ final class Prefs: ObservableObject {
     // Touch Bar
     @Published var slots = loadSlots() {
         didSet { save("slots", slots.map { "\($0.widget.rawValue):\($0.place.rawValue)" }) }
+    }
+    @Published var buttons = loadButtons() {
+        didSet { if let data = try? JSONEncoder().encode(buttons) { save("buttons", data) } }
     }
     @Published var fullWidth = load("fullWidth", false) { didSet { save("fullWidth", fullWidth) } }
     @Published var openAtStart = load("openAtStart", false) { didSet { save("openAtStart", openAtStart) } }
@@ -208,14 +243,17 @@ final class Prefs: ObservableObject {
         ("Monitor", "cpu", [.memory, .battery, .status, .apps]),
     ]
 
-    static func slots(main: [Widget]) -> [WidgetSlot] {
+    /// The user's own buttons stay within reach on the More page.
+    func slots(main: [Widget]) -> [WidgetSlot] {
         main.map { WidgetSlot(widget: $0, place: .main) }
-            + Widget.allCases.filter { !main.contains($0) }.map {
+            + Widget.builtIn.filter { !main.contains($0) }.map {
                 WidgetSlot(widget: $0, place: $0.defaultPlace == .off ? .off : .more)
+            }
+            + slots.filter { !Widget.builtIn.contains($0.widget) }.map {
+                WidgetSlot(widget: $0.widget, place: $0.place == .off ? .off : .more)
             }
     }
 
-    func resetLayout() { slots = Self.slots(main: Self.layouts[0].main) }
 
     /// Room on the main page, in points.
     var available: CGFloat { fullWidth ? 1000 : 700 }

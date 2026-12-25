@@ -21,6 +21,7 @@ final class Live: ObservableObject {
     var openSettings: () -> Void = {}
     var previewSaver: () -> Void = {}
     var willOpen: () -> Void = {}
+    var notify: (_ symbol: String, _ text: String, _ color: Color?) -> Void = { _, _, _ in }
 }
 
 @MainActor

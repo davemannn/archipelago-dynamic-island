@@ -229,6 +229,16 @@ enum Icons {
         status.isPluggedIn ? charging : batteryLevels[min(4, max(0, (status.percent + 12) / 25))]
     }
 
+    // Symbols people chose for their own buttons.
+    @MainActor private static var chosen: [String: Icon] = [:]
+    @MainActor
+    static func custom(_ symbol: String) -> Icon {
+        if let icon = chosen[symbol] { return icon }
+        let icon = Icon(symbol, fallback: "★", label: "Button")
+        chosen[symbol] = icon
+        return icon
+    }
+
     // Weather symbols vary, so each is loaded the first time it's needed.
     @MainActor private static var weather: [String: Icon] = [:]
     @MainActor
@@ -406,6 +416,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             self?.screenIsland.setOpen(false)
             SettingsWindow.show()
         }
+        live.notify = { [weak self] symbol, text, color in
+            if !Prefs.shared.screenIsland && color == .red { NSSound.beep() }
+            self?.screenIsland.show(.init(symbol: symbol, text: text, color: color))
+        }
         live.willOpen = { [weak self] in
             self?.updateCalendarLabel()
             NowPlaying.shared.readCurrentDetails()   // corrects the position after seeking elsewhere
@@ -543,7 +557,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             (Volume.isMuted ? Icons.muted : Icons.unmuted).show(on: button)
             item.view = button
         default:
-            guard let widget = Widget.allCases.first(where: { ID.widget($0) == identifier })
+            guard let widget = Prefs.shared.slots.map(\.widget).first(where: { ID.widget($0) == identifier })
             else { return nil }
             item.view = makeView(widget)
         }
@@ -581,6 +595,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
                           HoldChoice(title: "Date & Time") { self?.openSettings("com.apple.Date-Time-Settings.extension") },
                           HoldChoice(title: "Battery") { self?.openBatterySettings() }])
             }
+        case .custom: return makeCustom(widget)
         case .controls:
             let stack = NSStackView(views: [
                 LevelButton(.brightness) { [weak self] in self?.openSlider($0) },
@@ -589,6 +604,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             stack.spacing = 8
             return stack
         }
+    }
+
+    /// One of the user's own buttons.
+    private func makeCustom(_ widget: Widget) -> NSView {
+        let button = BarButton()
+        guard let custom = widget.custom else { return button }
+        button.tap = { custom.run() }
+        button.hold = { custom.choices }
+        button.bezelColor = theme.button
+        if custom.kind == .app {
+            button.image = DockReader.icon(for: URL(fileURLWithPath: custom.target)).shrunk(to: 22)
+            button.title = custom.showsTitle ? custom.name : ""
+            button.imagePosition = custom.showsTitle ? .imageLeading : .imageOnly
+        } else {
+            Icons.custom(custom.shownSymbol).show(on: button, text: custom.showsTitle ? custom.name : "")
+        }
+        button.lineBreakMode = .byTruncatingTail
+        button.setAccessibilityLabel(custom.name)
+        button.widthAnchor.constraint(equalToConstant: custom.width).isActive = true
+        return button
     }
 
     /// Slower work waits until the Touch Bar has finished moving.

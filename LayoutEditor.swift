@@ -10,7 +10,11 @@ struct LayoutEditor: View {
     @State private var grab = CGSize.zero            // from the pointer to the middle of the button
     @State private var hovered: Widget?
     @State private var selected: Widget?
-    @State private var history: [[WidgetSlot]] = []
+    @State private var history: [Saved] = []
+    @State private var editing: CustomButton?        // the sheet for making or changing one
+
+    /// What undo brings back.
+    private struct Saved { let slots: [WidgetSlot]; let buttons: [CustomButton] }
     let openTab: (SettingsTab) -> Void
 
     private static let width: CGFloat = 720
@@ -26,11 +30,14 @@ struct LayoutEditor: View {
             ZStack(alignment: .topLeading) {
                 ForEach(Place.allCases, id: \.self) { zone($0, plan) }
                 fixedKeys(plan)
-                ForEach(Widget.allCases) { tile($0, plan) }
+                ForEach(slots.sorted { $0.id < $1.id }) { tile($0.widget, plan) }
             }
             .frame(width: Self.width, height: plan.height, alignment: .topLeading)
             .coordinateSpace(name: Self.space)
             .animation(Self.spring, value: plan.height)
+        }
+        .sheet(item: $editing) { button in
+            ButtonForm(button: button, isNew: !prefs.buttons.contains { $0.id == button.id }, save: save)
         }
     }
 
@@ -41,7 +48,7 @@ struct LayoutEditor: View {
             Text("Layouts").foregroundStyle(.secondary)
             ForEach(Prefs.layouts, id: \.name) { layout in
                 let isOn = prefs.widgets(in: .main) == layout.main
-                Button { change { $0 = Prefs.slots(main: layout.main) } } label: {
+                Button { change { $0 = prefs.slots(main: layout.main) } } label: {
                     Label(layout.name, systemImage: layout.symbol).font(.system(size: 12, weight: .medium))
                         .foregroundStyle(isOn ? Color.white : .primary)
                         .padding(.horizontal, 11).frame(height: 28)
@@ -52,7 +59,8 @@ struct LayoutEditor: View {
                 .accessibilityAddTraits(isOn ? .isSelected : [])
             }
             Spacer()
-            Button { if let last = history.popLast() { prefs.slots = last } } label: {
+            Button { editing = CustomButton() } label: { Label("New button…", systemImage: "plus") }
+            Button(action: undo) {
                 Label("Undo", systemImage: "arrow.uturn.backward")
             }
             .disabled(history.isEmpty)
@@ -157,7 +165,12 @@ struct LayoutEditor: View {
         .onTapGesture { selected = widget }
         .gesture(drag(widget, frame))
         .popover(isPresented: Binding(get: { selected == widget }, set: { if !$0 && selected == widget { selected = nil } })) {
-            WidgetOptions(widget: widget, place: place, move: { move(widget, to: $0) }, openTab: openTab)
+            WidgetOptions(widget: widget, place: place, move: { move(widget, to: $0) }, openTab: openTab,
+                          edit: { button in
+                              selected = nil
+                              // The popover has to be gone before a sheet can open.
+                              DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { editing = button }
+                          }, delete: delete)
         }
         .position(center)
         .zIndex(isDragged ? 2 : hovered == widget ? 1 : 0)
@@ -223,8 +236,39 @@ struct LayoutEditor: View {
         var new = prefs.slots
         edit(&new)
         guard new != prefs.slots else { return }
-        history = Array((history + [prefs.slots]).suffix(30))
+        remember()
         prefs.slots = new
+    }
+
+    private func remember() {
+        history = Array((history + [Saved(slots: prefs.slots, buttons: prefs.buttons)]).suffix(30))
+    }
+
+    private func undo() {
+        guard let last = history.popLast() else { return }
+        if last.buttons != prefs.buttons { prefs.buttons = last.buttons }
+        prefs.slots = last.slots
+    }
+
+    /// Adds a new button to the main page, or to the More page if it doesn't fit. Or saves changes to one.
+    private func save(_ button: CustomButton) {
+        remember()
+        if let index = prefs.buttons.firstIndex(where: { $0.id == button.id }) {
+            prefs.buttons[index] = button
+            return
+        }
+        prefs.buttons.append(button)
+        let widget = Widget.custom(button.id)
+        let onMain = prefs.slots + [WidgetSlot(widget: widget, place: .main)]
+        let fits = !TouchBarPreview.split(onMain, available: prefs.available).hidden.contains(widget)
+        prefs.slots = fits ? onMain : prefs.slots + [WidgetSlot(widget: widget, place: .more)]
+    }
+
+    private func delete(_ button: CustomButton) {
+        remember()
+        selected = nil
+        prefs.slots.removeAll { $0.widget == .custom(button.id) }
+        prefs.buttons.removeAll { $0.id == button.id }
     }
 
     /// To the end of a page.
@@ -342,6 +386,8 @@ private struct WidgetOptions: View {
     let place: Place
     let move: (Place) -> Void
     let openTab: (SettingsTab) -> Void
+    let edit: (CustomButton) -> Void
+    let delete: (CustomButton) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -387,6 +433,15 @@ private struct WidgetOptions: View {
             Toggle("Battery", isOn: $prefs.statusBattery)
         case .weather: Button(prefs.city.isEmpty ? "Choose a city…" : "City: \(prefs.city)…") { openTab(.status) }
         case .banner: Button("Text, style and speed…") { openTab(.banner) }
+        case .custom:
+            if let button = widget.custom {
+                HStack {
+                    Button("Try it") { button.run() }
+                    Button("Edit…") { edit(button) }
+                    Spacer()
+                    Button("Delete", role: .destructive) { delete(button) }
+                }
+            }
         default: EmptyView()
         }
     }

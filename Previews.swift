@@ -215,6 +215,7 @@ struct WidgetPicture: View {
         case .dock:
             DockPicture(limit: 8)
             .frame(width: widget.width, alignment: .leading).clipped()
+        case .custom: if let button = widget.custom { CustomPicture(button: button) }
         default: key(widget.width) { Image(systemName: widget.symbol) }
         }
     }
