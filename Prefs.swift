@@ -14,7 +14,7 @@ enum Widget: String, CaseIterable, Identifiable {
         case .previous: return "Previous track"
         case .next: return "Next track"
         case .timer: return "Focus timer"
-        case .memory: return "Memory"
+        case .memory: return "System (CPU and memory)"
         case .clips: return "Clipboard history"
         case .apps: return "Dock button (opens the Dock page)"
         case .dock: return "Dock icons, directly on the bar"
@@ -35,7 +35,7 @@ enum Widget: String, CaseIterable, Identifiable {
         case .previous: return "backward.fill"
         case .next: return "forward.fill"
         case .timer: return "timer"
-        case .memory: return "memorychip"
+        case .memory: return "cpu"
         case .clips: return "doc.on.clipboard"
         case .apps: return "square.grid.2x2"
         case .dock: return "dock.rectangle"
@@ -65,9 +65,10 @@ enum Widget: String, CaseIterable, Identifiable {
         case .previous, .next, .clips, .apps, .banner: return 44
         case .shelf: return 60
         case .timer: return 90
-        case .memory: return Prefs.shared.showSwap ? 180 : 100
+        case .memory: return Prefs.shared.systemShows == "both" ? (Prefs.shared.showSwap ? 172 : 140) : 100
         case .dock: return 300
-        case .battery, .weather: return 90
+        case .battery: return 96
+        case .weather: return 90
         case .awake: return 126
         case .calendar: return 170
         case .controls: return 96
@@ -126,7 +127,16 @@ final class Prefs: ObservableObject {
     @Published var showBars = load("showBars", true) { didSet { save("showBars", showBars) } }
     @Published var tintFromArt = load("tintFromArt", true) { didSet { save("tintFromArt", tintFromArt) } }
 
+    // Look
+    @Published var theme = load("theme", "system") { didSet { save("theme", theme); Themes.shared.reload() } }
+
+    // Screen saver. Zero minutes means never.
+    @Published var saverMinutes = load("saverMinutes", 1.0) { didSet { save("saverMinutes", saverMinutes) } }
+    @Published var saverKeepLit = load("saverKeepLit", true) { didSet { save("saverKeepLit", saverKeepLit) } }
+
     // Tools
+    /// What the system button shows: "both", "cpu", "memory" or "heat".
+    @Published var systemShows = load("systemShows", "both") { didSet { save("systemShows", systemShows) } }
     @Published var focusMinutes = load("focusMinutes", 25) { didSet { save("focusMinutes", focusMinutes) } }
     @Published var maxClips = load("maxClips", 6) { didSet { save("maxClips", maxClips) } }
     @Published var showSwap = load("showSwap", true) { didSet { save("showSwap", showSwap) } }

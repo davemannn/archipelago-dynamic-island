@@ -190,6 +190,24 @@ enum DockReader {
         return found
     }
 
+    /// What holding a Dock icon offers.
+    static func choices(for app: DockApp) -> HoldContent {
+        let running = NSWorkspace.shared.runningApplications.first {
+            $0.bundleURL?.standardizedFileURL == app.url || (app.bundleID != nil && $0.bundleIdentifier == app.bundleID)
+        }
+        var choices = [HoldChoice(title: app.isFront ? "All windows" : "Open", isCurrent: true) { open(app) }]
+        choices.append(HoldChoice(title: "Show in Finder") {
+            NSWorkspace.shared.activateFileViewerSelecting([app.url])
+        })
+        if let running {
+            choices.append(HoldChoice(title: running.isHidden ? "Show" : "Hide") {
+                if running.isHidden { running.unhide() } else { running.hide() }
+            })
+            if app.bundleID != "com.apple.finder" { choices.append(HoldChoice(title: "Quit") { running.terminate() }) }
+        }
+        return .choices(choices)
+    }
+
     static func open(_ app: DockApp) {
         if app.isFront {                     // like Pock, tapping the front app shows its windows
             if let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CoreDockSendNotification") {

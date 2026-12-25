@@ -1,4 +1,4 @@
-// Draws the TouchIsland app icon and writes AppIcon.icns next to this file.
+// Draws the Archipelago app icon and writes AppIcon.icns next to this file.
 // Run it only after changing the drawing: swift make-icon.swift
 import AppKit
 

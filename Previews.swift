@@ -1,0 +1,329 @@
+// Live previews in the Settings window.
+import AppKit
+import SwiftUI
+
+// MARK: - Touch Bar
+
+/// Draws the Touch Bar to scale from the same widths and order the real one uses.
+struct TouchBarPreview: View {
+    @ObservedObject private var prefs = Prefs.shared
+    @ObservedObject private var themes = Themes.shared
+    @ObservedObject private var music = NowPlaying.shared
+    @ObservedObject private var stats = SystemStats.shared
+    let place: Place
+    private let barWidth: CGFloat = 1085
+
+    private var strip: CGFloat { prefs.fullWidth ? 0 : 304 }
+
+    /// What fits, and what macOS would leave off.
+    static func split(_ prefs: Prefs) -> (shown: [Widget], hidden: [Widget]) {
+        let hasMore = !prefs.widgets(in: .more).isEmpty
+        var used: CGFloat = 48 + (hasMore ? 52 : 0)
+        var shown: [Widget] = [], hidden: [Widget] = []
+        for widget in prefs.widgets(in: .main) {
+            used += widget.width + 8
+            if used <= prefs.fit.available && hidden.isEmpty { shown.append(widget) } else { hidden.append(widget) }
+        }
+        return (shown, hidden)
+    }
+
+    var body: some View {
+        GeometryReader { area in
+            let scale = area.size.width / (barWidth + 20)
+            HStack(spacing: 8) {
+                if place == .main {
+                    key(48) { Text("esc") }
+                    ForEach(Self.split(prefs).shown) { item($0).transition(.scale(scale: 0.6).combined(with: .opacity)) }
+                    if !prefs.widgets(in: .more).isEmpty { key(44) { Image(systemName: "ellipsis") } }
+                    Spacer(minLength: 0)
+                } else {
+                    key(44) { Image(systemName: "chevron.left") }
+                    Color.clear.overlay(alignment: .leading) {
+                        HStack(spacing: 8) {
+                            ForEach(prefs.widgets(in: .more)) { item($0).transition(.scale(scale: 0.6).combined(with: .opacity)) }
+                        }
+                        .fixedSize()
+                    }
+                    .clipped()
+                }
+                if !prefs.fullWidth { controlStrip.transition(.move(edge: .trailing).combined(with: .opacity)) }
+            }
+            .frame(width: barWidth, height: 30)
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black))
+            .scaleEffect(scale, anchor: .topLeading)
+            .animation(.spring(response: 0.38, dampingFraction: 0.78), value: prefs.slots)
+            .animation(.spring(response: 0.38, dampingFraction: 0.85), value: prefs.fullWidth)
+            .animation(.spring(response: 0.3, dampingFraction: 0.85), value: prefs.mediaWidth)
+        }
+        .aspectRatio((barWidth + 20) / 44, contentMode: .fit)
+        .environment(\.colorScheme, .dark)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Preview of the \(place.name) page: "
+            + prefs.widgets(in: place).map(\.name).joined(separator: ", "))
+    }
+
+    private var grey: Color { Color(nsColor: themes.current.button ?? NSColor(white: 0.21, alpha: 1)) }
+
+    private func key<V: View>(_ width: CGFloat, _ color: Color? = nil, @ViewBuilder _ content: () -> V) -> some View {
+        content().font(.system(size: 15)).foregroundStyle(.white).lineLimit(1)
+            .padding(.horizontal, 6)
+            .frame(width: width, height: 30)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(color ?? grey))
+    }
+
+    private func labelled(_ symbol: String, _ text: String) -> some View {
+        HStack(spacing: 7) { Image(systemName: symbol); Text(text).monospacedDigit() }
+    }
+
+    @ViewBuilder private func item(_ widget: Widget) -> some View {
+        switch widget {
+        case .media:
+            HStack(spacing: 5) {
+                HStack(spacing: 7) {
+                    if prefs.showArt, let art = music.art {
+                        Image(nsImage: art).resizable().frame(width: 24, height: 24)
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                    } else {
+                        Image(systemName: "music.note")
+                    }
+                    Text(music.player == nil ? "Nothing playing" : music.line).truncationMode(.tail)
+                    Spacer(minLength: 0)
+                }
+                .font(.system(size: 15)).foregroundStyle(.white).lineLimit(1)
+                .padding(.horizontal, 7).frame(height: 30)
+                .background(RoundedRectangle(cornerRadius: 6).fill(tint))
+                if prefs.showBars && music.isPlaying {
+                    Bars(isMoving: true, color: prefs.tintFromArt ? music.tint ?? .white : .white)
+                        .frame(width: 16, height: 16)
+                }
+            }
+            .frame(width: widget.width)
+        case .timer: key(widget.width) { labelled("timer", "\(prefs.focusMinutes)m") }
+        case .memory: key(widget.width, Color(red: 0.13, green: 0.43, blue: 0.18)) { labelled("cpu", systemText) }
+        case .shelf: key(widget.width) { labelled("tray", "\(Shelf.shared.items.count)") }
+        case .battery: key(widget.width) { labelled("battery.75", "\(Live.shared.battery?.percent ?? 100)%") }
+        case .awake: key(widget.width) { labelled("cup.and.saucer", "Awake off") }
+        case .calendar: key(widget.width) { labelled("calendar", Live.shared.nextEvent ?? "Next event") }
+        case .weather: key(widget.width) { labelled("cloud.sun.fill", Weather.shared.temperature.map { "\($0)°" } ?? "–°") }
+        case .controls:
+            HStack(spacing: 8) {
+                key(44) { Image(systemName: "sun.max") }
+                key(44) { Image(systemName: "speaker.wave.2.fill") }
+            }
+        case .status:
+            HStack(spacing: 8) {
+                if prefs.statusDate || prefs.statusClock {
+                    Text(Date(), format: prefs.statusClock
+                         ? (prefs.statusDate ? .dateTime.weekday().day().month().hour().minute() : .dateTime.hour().minute())
+                         : .dateTime.weekday().day().month())
+                }
+                if prefs.statusWifi { Image(systemName: "wifi") }
+                if prefs.statusBattery { Image(systemName: "battery.75") }
+            }
+            .font(.system(size: 14)).foregroundStyle(.white).fixedSize()
+        case .dock:
+            HStack(spacing: 2) {
+                ForEach(DockReader.apps(finder: prefs.dockFinder, onlyRunning: prefs.dockOnlyRunning).prefix(8), id: \.url) {
+                    Image(nsImage: DockReader.icon(for: $0.url)).resizable().frame(width: 26, height: 26).frame(width: 35)
+                }
+            }
+            .frame(width: widget.width, alignment: .leading).clipped()
+        default: key(widget.width) { Image(systemName: widget.symbol) }
+        }
+    }
+
+    private var tint: Color {
+        guard prefs.tintFromArt, let color = music.tint?.blended(withFraction: 0.55, of: .black) else { return grey }
+        return Color(nsColor: color)
+    }
+
+    private var systemText: String {
+        let cpu = "\(Int((stats.cpu * 100).rounded()))%"
+        let ram = prefs.showSwap && stats.memory.swapGB >= 0.1
+            ? String(format: "%.1f+%.1f GB", stats.memory.usedGB, stats.memory.swapGB)
+            : String(format: "%.1f GB", stats.memory.usedGB)
+        switch prefs.systemShows {
+        case "cpu": return cpu
+        case "memory": return ram
+        case "heat": return stats.temperature.map { "\(Int($0.rounded()))°C" } ?? cpu
+        default: return cpu + "  " + ram
+        }
+    }
+
+    private var controlStrip: some View {
+        HStack(spacing: 0) {
+            Image(systemName: "chevron.compact.left").frame(width: 18)
+            ForEach(["sun.max.fill", "speaker.wave.2.fill", "speaker.slash.fill", "circle.hexagongrid.fill"], id: \.self) {
+                Image(systemName: $0).frame(maxWidth: .infinity)
+            }
+        }
+        .font(.system(size: 14)).foregroundStyle(.white.opacity(0.75))
+        .frame(width: 296, height: 30)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color(white: 0.17)))
+    }
+}
+
+// MARK: - Screen island
+
+/// The real island view, on a small stand-in for the top of the screen.
+struct ScreenIslandPreview: View {
+    @StateObject private var model = IslandModel(isPreview: true)
+    @ObservedObject private var prefs = Prefs.shared
+    @ObservedObject private var music = NowPlaying.shared
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ZStack(alignment: .top) {
+                LinearGradient(colors: scheme == .dark
+                               ? [Color(red: 0.10, green: 0.13, blue: 0.30), Color(red: 0.35, green: 0.16, blue: 0.38)]
+                               : [Color(red: 0.45, green: 0.68, blue: 0.95), Color(red: 0.93, green: 0.72, blue: 0.75)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                HStack(spacing: 14) {
+                    Image(systemName: "apple.logo")
+                    Text("Finder").bold()
+                    Text("File")
+                    Text("Edit")
+                    Spacer()
+                    Image(systemName: "wifi")
+                    Text(Date(), format: .dateTime.hour().minute())
+                }
+                .font(.system(size: 12)).padding(.horizontal, 14).frame(height: 24)
+                .background(.ultraThinMaterial)
+                if prefs.screenIsland {
+                    IslandView(model: model, tap: { setOpen(true) })
+                        .frame(width: 520, height: 180, alignment: .top)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .frame(height: 196)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .onHover { if prefs.screenHover { setOpen($0) } }
+            .animation(.spring(response: 0.4, dampingFraction: 0.8), value: prefs.screenIsland)
+            Text(prefs.screenHover ? "Move the pointer over the preview to open the island." : "Click the island to open it.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .onAppear { if !model.isOpen { model.size = ScreenIsland.restingSize } }
+        .onChange(of: music.player) { _ in resize() }
+        .onChange(of: prefs.screenIdle) { _ in resize() }
+    }
+
+    private func setOpen(_ open: Bool) {
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+            model.isOpen = open
+            model.size = open ? IslandModel.openSize : ScreenIsland.restingSize
+        }
+    }
+
+    private func resize() { if !model.isOpen { setOpen(false) } }
+}
+
+// MARK: - Time buttons
+
+/// Common times one tap away, with minus and plus for anything else.
+struct TimeButtons: View {
+    @Binding var minutes: Double
+    let presets: [Double]
+    var range: ClosedRange<Double> = 1...180
+    var step: Double = 5
+    var never = false
+    @Namespace private var space
+
+    static func name(_ minutes: Double) -> String {
+        if minutes == 0 { return "Never" }
+        if minutes < 1 { return "\(Int(minutes * 60)) sec" }
+        if minutes >= 60, minutes.truncatingRemainder(dividingBy: 60) == 0 { return "\(Int(minutes / 60)) hr" }
+        return "\(Int(minutes)) min"
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach((never ? [0] : []) + presets, id: \.self) { value in
+                let isOn = value == minutes
+                Button { set(value) } label: {
+                    Text(Self.name(value)).font(.system(size: 12, weight: .medium)).monospacedDigit()
+                        .foregroundStyle(isOn ? Color.white : .primary)
+                        .padding(.horizontal, 11).frame(height: 28)
+                        .background {
+                            Capsule().fill(.primary.opacity(0.08))
+                            if isOn { Capsule().fill(Color.accentColor).matchedGeometryEffect(id: "on", in: space) }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressStyle())
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+            Spacer(minLength: 4)
+            HStack(spacing: 0) {
+                nudge("minus", "Less", -step)
+                Text(minutes == 0 ? "–" : Self.name(minutes)).font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                    .contentTransition(.numericText()).frame(width: 58)
+                nudge("plus", "More", step)
+            }
+            .background(Capsule().fill(.primary.opacity(0.08)))
+        }
+    }
+
+    private func nudge(_ symbol: String, _ label: String, _ amount: Double) -> some View {
+        Button { set(min(range.upperBound, max(range.lowerBound, ((minutes + amount) / step).rounded() * step))) } label: {
+            Image(systemName: symbol).font(.system(size: 11, weight: .bold)).frame(width: 30, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel(label)
+    }
+
+    private func set(_ value: Double) {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.75)) { minutes = value }
+    }
+}
+
+// MARK: - Theme cards
+
+struct ThemeCard: View {
+    let theme: Theme
+    let isOn: Bool
+    let pick: () -> Void
+
+    var body: some View {
+        Button(action: pick) {
+            VStack(spacing: 8) {
+                ZStack(alignment: .top) {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.primary.opacity(0.07))
+                    VStack(spacing: 9) {
+                        HStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 4).fill(Color(nsColor: theme.accent)).frame(width: 18, height: 18)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Capsule().fill(Color(nsColor: theme.ink)).frame(width: 44, height: 4)
+                                Capsule().fill(Color(nsColor: theme.ink).opacity(0.5)).frame(width: 28, height: 3)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: "play.fill").font(.system(size: 9)).foregroundStyle(Color(nsColor: theme.ink))
+                        }
+                        .padding(.horizontal, 18).frame(width: 136, height: 40)
+                        .background(LinearGradient(colors: [Color(nsColor: theme.top), Color(nsColor: theme.bottom)],
+                                                   startPoint: .top, endPoint: .bottom))
+                        .clipShape(IslandShape(top: 6, bottom: 13))
+                        HStack(spacing: 3) {
+                            ForEach(0..<4) { index in
+                                RoundedRectangle(cornerRadius: 2.5)
+                                    .fill(Color(nsColor: index == 1 ? theme.activeButton : theme.button ?? NSColor(white: 0.24, alpha: 1)))
+                                    .frame(width: index == 0 ? 46 : 24, height: 11)
+                            }
+                        }
+                        .padding(4).background(RoundedRectangle(cornerRadius: 5).fill(.black))
+                    }
+                }
+                .frame(height: 78)
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(isOn ? Color.accentColor : .clear, lineWidth: 2.5))
+                Text(theme.name).font(.system(size: 12, weight: isOn ? .semibold : .regular))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel("\(theme.name) theme")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}

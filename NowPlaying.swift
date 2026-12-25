@@ -84,7 +84,7 @@ final class NowPlaying: NSObject, ObservableObject {
                 MainActor.assumeIsolated { if self?.startHelper() == false { self?.startFallback() } }
             }
         } else {
-            NSLog("TouchIsland: the now playing helper keeps stopping, using Music and Spotify only")
+            NSLog("Archipelago: the now playing helper keeps stopping, using Music and Spotify only")
             startFallback()
         }
     }
@@ -278,7 +278,7 @@ final class NowPlaying: NSObject, ObservableObject {
     private func run(_ source: String) -> NSAppleEventDescriptor? {
         var error: NSDictionary?
         let reply = NSAppleScript(source: source)?.executeAndReturnError(&error)
-        if let error { NSLog("TouchIsland: %@", error) }
+        if let error { NSLog("Archipelago: %@", error) }
         return error == nil ? reply : nil
     }
 }

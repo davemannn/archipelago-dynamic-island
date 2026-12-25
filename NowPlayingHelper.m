@@ -1,5 +1,5 @@
-// Tells TouchIsland what any app is playing, including videos in a browser.
-// Since macOS 15.4 only Apple's own programs may read this, so TouchIsland loads this small
+// Tells Archipelago what any app is playing, including videos in a browser.
+// Since macOS 15.4 only Apple's own programs may read this, so Archipelago loads this small
 // library into macOS's built-in perl. It waits for changes and never polls.
 // Out: one line of JSON per change. In: toggle, next, previous, seek <seconds>.
 #import <Foundation/Foundation.h>
@@ -100,7 +100,7 @@ __attribute__((visibility("default"))) void touchisland_run(void) {
                 NSString *command = [@(line) stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
                 dispatch_async(dispatch_get_main_queue(), ^{ obey(command); });
             }
-            exit(0);                                  // TouchIsland has quit
+            exit(0);                                  // Archipelago has quit
         }];
         report();
         CFRunLoopRun();

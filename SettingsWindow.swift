@@ -8,14 +8,15 @@ enum SettingsWindow {
     private static var window: NSWindow?
     private static var observer: NSObjectProtocol?
 
-    static func show() {
+    static func show(_ tab: SettingsTab? = nil) {
+        if tab != nil { window?.close() }     // reopen on that tab
         if window == nil {
-            let new = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 580),
+            let new = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 680),
                                styleMask: [.titled, .closable, .miniaturizable], backing: .buffered,
                                defer: false)
-            new.title = "TouchIsland Settings"
+            new.title = appName + " Settings"
             new.isReleasedWhenClosed = false
-            new.contentView = NSHostingView(rootView: SettingsView())
+            new.contentView = NSHostingView(rootView: SettingsView(tab: tab ?? .general))
             new.center()
             observer = NotificationCenter.default.addObserver(
                 forName: NSWindow.willCloseNotification, object: new, queue: .main) { _ in
@@ -38,12 +39,13 @@ enum LoginItem {
 }
 
 enum SettingsTab: String, CaseIterable {
-    case general = "General", layout = "Touch Bar", banner = "Banner", music = "Now Playing"
+    case general = "General", look = "Themes", layout = "Touch Bar", banner = "Banner", music = "Now Playing"
     case dock = "Dock", status = "Status", screen = "Screen Island"
 
     var symbol: String {
         switch self {
         case .general: return "gearshape"
+        case .look: return "paintpalette"
         case .layout: return "rectangle.and.hand.point.up.left"
         case .banner: return "paintbrush.pointed"
         case .music: return "music.note"
@@ -57,6 +59,7 @@ enum SettingsTab: String, CaseIterable {
 struct SettingsView: View {
     @ObservedObject private var prefs = Prefs.shared
     @State var tab = SettingsTab.general
+    @Namespace private var space
     @State private var opensAtLogin = LoginItem.isOn
     @State private var loginError: String?
     @State private var hasAccessibility = AXIsProcessTrusted()
@@ -69,6 +72,7 @@ struct SettingsView: View {
             Group {
                 switch tab {
                 case .general: general
+                case .look: look
                 case .layout: layout
                 case .banner: banner
                 case .music: music
@@ -78,19 +82,25 @@ struct SettingsView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .id(tab)
+            .transition(.opacity.combined(with: .offset(y: 8)))
         }
-        .frame(width: 600, height: 580)
+        .frame(width: 760, height: 680)
     }
 
     private func tabButton(_ item: SettingsTab) -> some View {
-        Button { tab = item } label: {
+        Button { withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) { tab = item } } label: {
             VStack(spacing: 4) {
                 Image(systemName: item.symbol).font(.system(size: 17)).frame(height: 22)
                 Text(item.rawValue).font(.system(size: 11))
             }
-            .frame(width: 76, height: 48)
+            .frame(width: 84, height: 48)
             .foregroundStyle(tab == item ? Color.accentColor : .secondary)
-            .background(RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(tab == item ? 0.08 : 0)))
+            .background {
+                if tab == item {
+                    RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.08)).matchedGeometryEffect(id: "tab", in: space)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -102,20 +112,46 @@ struct SettingsView: View {
     private var general: some View {
         Form {
             Section("Starting up") {
-                Toggle("Open TouchIsland at login", isOn: Binding(
+                Toggle("Open \(appName) at login", isOn: Binding(
                     get: { opensAtLogin },
                     set: { on in
                         do { try LoginItem.set(on); loginError = nil } catch { loginError = error.localizedDescription }
                         opensAtLogin = LoginItem.isOn
                     }))
                 if let loginError { Text(loginError).foregroundStyle(.red) }
-                Toggle("Open the Touch Bar island when TouchIsland starts", isOn: $prefs.openAtStart)
+                Toggle("Open the Touch Bar island when \(appName) starts", isOn: $prefs.openAtStart)
             }
             Section("Tools") {
-                Stepper("Focus timer: \(prefs.focusMinutes) minutes", value: $prefs.focusMinutes,
-                        in: 5...120, step: 5)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Focus timer")
+                    TimeButtons(minutes: Binding(get: { Double(prefs.focusMinutes) },
+                                                 set: { prefs.focusMinutes = Int($0) }),
+                                presets: [5, 10, 15, 25, 45, 60, 90], range: 5...180)
+                }
+                .padding(.vertical, 2)
                 Stepper("Clipboard history: \(prefs.maxClips) items", value: $prefs.maxClips, in: 1...20)
+                Picker("System button shows", selection: $prefs.systemShows) {
+                    Text("CPU and memory").tag("both")
+                    Text("CPU").tag("cpu")
+                    Text("Memory").tag("memory")
+                    Text("Temperature").tag("heat")
+                }
                 Toggle("Show swap beside memory", isOn: $prefs.showSwap)
+            }
+            Section("Touch Bar screen saver") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Show the name banner when the Mac is idle for")
+                    TimeButtons(minutes: $prefs.saverMinutes, presets: [0.5, 1, 2, 5, 10], range: 1...60, step: 1, never: true)
+                }
+                .padding(.vertical, 2)
+                Toggle("Keep the Touch Bar lit while it runs", isOn: $prefs.saverKeepLit)
+                    .disabled(prefs.saverMinutes == 0)
+                HStack {
+                    Text("Move the pointer, or touch the banner, to end it.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Try it now") { Live.shared.previewSaver() }
+                }
             }
             Section("Permissions") {
                 HStack {
@@ -141,10 +177,32 @@ struct SettingsView: View {
             for: NSApplication.didBecomeActiveNotification)) { _ in hasAccessibility = AXIsProcessTrusted() }
     }
 
+    // MARK: Themes
+
+    private var look: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Themes colour both islands. Match my Mac follows light and dark mode and your accent colour.")
+                    .foregroundStyle(.secondary)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: 3), spacing: 18) {
+                    ForEach([Theme.system] + Theme.premade) { theme in
+                        ThemeCard(theme: theme, isOn: prefs.theme == theme.id) {
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { prefs.theme = theme.id }
+                        }
+                    }
+                }
+                TouchBarPreview(place: .main)
+            }
+            .padding(20)
+        }
+    }
+
     // MARK: Touch Bar
 
     private var layout: some View {
         VStack(alignment: .leading, spacing: 10) {
+            preview(.main)
+            preview(.more)
             Text("Drag to reorder. Main is the first page, and More is the page behind the … button.")
                 .foregroundStyle(.secondary)
             List {
@@ -168,7 +226,6 @@ struct SettingsView: View {
                 .onMove { prefs.slots.move(fromOffsets: $0, toOffset: $1) }
             }
             .listStyle(.bordered(alternatesRowBackgrounds: true))
-            fitBar
             HStack {
                 Toggle("Use the full width and hide the Control Strip while open", isOn: $prefs.fullWidth)
                 Spacer()
@@ -178,15 +235,19 @@ struct SettingsView: View {
         .padding()
     }
 
-    private var fitBar: some View {
-        let fit = prefs.fit
-        let fits = fit.needed <= fit.available
+    private func preview(_ place: Place) -> some View {
+        let hidden = place == .main ? TouchBarPreview.split(prefs).hidden : []
         return VStack(alignment: .leading, spacing: 4) {
-            ProgressView(value: min(fit.needed, fit.available), total: fit.available)
-                .tint(fits ? .accentColor : .red)
-            Text(fits ? "The main page fits."
-                 : "The main page is too wide, so some buttons won't show. Move one to More.")
-                .font(.caption).foregroundStyle(fits ? Color.secondary : .red)
+            HStack {
+                Text(place == .main ? "Main page" : "More page, swipe to scroll").font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if !hidden.isEmpty {
+                    Label("No room for " + hidden.map(\.name).joined(separator: ", "), systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11)).foregroundStyle(.orange).lineLimit(1)
+                }
+            }
+            TouchBarPreview(place: place)
         }
     }
 
@@ -229,7 +290,7 @@ struct SettingsView: View {
                 Slider(value: $prefs.mediaWidth, in: 100...320, step: 10) {
                     Text("Width: \(Int(prefs.mediaWidth))")
                 }
-                Text("Tap to play or pause. Swipe right for the next track and left for the previous one.")
+                Text("Tap to play or pause, swipe to change track, or hold and slide to seek.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -275,6 +336,13 @@ struct SettingsView: View {
     // MARK: Screen island
 
     private var screen: some View {
+        VStack(spacing: 0) {
+            ScreenIslandPreview().padding(.horizontal, 20).padding(.top, 14)
+            screenOptions
+        }
+    }
+
+    private var screenOptions: some View {
         Form {
             Section {
                 Toggle("Show an island at the top of the screen", isOn: $prefs.screenIsland)

@@ -1,4 +1,4 @@
-// TouchIsland: a live island for the MacBook Pro Touch Bar.
+// Archipelago: a live island for the MacBook Pro Touch Bar.
 // Personal use only: relies on private Apple APIs to show outside the active app.
 import AppKit
 import ApplicationServices
@@ -8,7 +8,8 @@ import IOKit.pwr_mgt
 
 // MARK: - Settings you can change
 
-// Everything else is in the Settings window.
+// Everything else is in the Settings window. To rename the app, change NAME in build.sh.
+let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Archipelago"
 let refreshSeconds: TimeInterval = 2
 let lowBatteryPercent = 20
 
@@ -24,7 +25,7 @@ enum SystemTouchBar {
     private static func implementation(_ cls: AnyClass, _ name: String) -> (Selector, IMP)? {
         let selector = NSSelectorFromString(name)
         guard let method = class_getClassMethod(cls, selector) else {
-            NSLog("TouchIsland: this macOS has no %@", name)
+            NSLog("Archipelago: this macOS has no %@", name)
             return nil
         }
         return (selector, method_getImplementation(method))
@@ -183,9 +184,9 @@ struct Icon {
 
 /// Each icon is loaded once, the first time it is needed.
 enum Icons {
-    static let idle = Icon("circle.circle", fallback: "◉", label: "Open TouchIsland")
-    static let playingTray = Icon("music.note", fallback: "♪", label: "Open TouchIsland, music playing")
-    static let focusTray = Icon("timer", fallback: "", label: "Open TouchIsland, focus timer", size: 11)
+    static let idle = Icon("circle.circle", fallback: "◉", label: "Open \(appName)")
+    static let playingTray = Icon("music.note", fallback: "♪", label: "Open \(appName), music playing")
+    static let focusTray = Icon("timer", fallback: "", label: "Open \(appName), focus timer", size: 11)
     static let pluggedIn = Icon("bolt.fill", fallback: "⚡︎", label: "Charger connected", size: 11)
     static let unplugged = Icon("battery.50", fallback: "", label: "On battery", size: 11)
 
@@ -196,7 +197,8 @@ enum Icons {
     static let next = Icon("forward.fill", fallback: "⏭", label: "Next track")
     static let focus = Icon("timer", fallback: "Focus", label: "Start focus timer")
     static let stop = Icon("stop.fill", fallback: "■", label: "Stop focus timer")
-    static let memory = Icon("memorychip", fallback: "", label: "Memory used")
+    static let system = Icon("cpu", fallback: "", label: "System")
+    static let settings = Icon("gearshape", fallback: "", label: "Settings")
     static let clips = Icon("doc.on.clipboard", fallback: "Clips", label: "Clipboard history")
     static let more = Icon("ellipsis", fallback: "⋯", label: "More")
     static let back = Icon("chevron.left", fallback: "‹ Back", label: "Back")
@@ -255,6 +257,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         static let banner = NSTouchBarItem.Identifier("local.touchisland.bannerpage")
         static let shelf = NSTouchBarItem.Identifier("local.touchisland.shelfpage")
         static let airDrop = NSTouchBarItem.Identifier("local.touchisland.airdrop")
+        static let saver = NSTouchBarItem.Identifier("local.touchisland.saver")
+        static let system = NSTouchBarItem.Identifier("local.touchisland.system")
         static let mute = NSTouchBarItem.Identifier("local.touchisland.mute")
 
         static func widget(_ widget: Widget) -> NSTouchBarItem.Identifier {
@@ -272,19 +276,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private let screenIsland = ScreenIsland()
 
     private let trayButton = NSButton(title: "", target: nil, action: nil)
-    private let timerButton = NSButton(title: "", target: nil, action: nil)
-    private let memoryButton = NSButton(title: "RAM", target: nil, action: nil)
-    private let batteryButton = NSButton(title: "", target: nil, action: nil)
-    private let awakeButton = NSButton(title: "", target: nil, action: nil)
-    private let calendarButton = NSButton(title: "", target: nil, action: nil)
-    private let weatherButton = NSButton(title: "", target: nil, action: nil)
-    private let shelfButton = NSButton(title: "", target: nil, action: nil)
+    private let timerButton = BarButton()
+    private let systemButton = BarButton()
+    private let batteryButton = BarButton()
+    private let awakeButton = BarButton()
+    private let calendarButton = BarButton()
+    private let weatherButton = BarButton()
+    private let shelfButton = BarButton()
     private let dragWatcher = DragWatcher()
     private let mediaView = MediaView()
     private weak var dockView: DockView?
     private weak var statusView: StatusView?
+    private weak var systemPage: SystemPage?
+    private let saver = Saver()
+    private var pageBeforeSaver: (items: [NSTouchBarItem.Identifier], wasOpen: Bool, wasPage: Bool)?
+    private var awakeEnd: Timer?
 
-    private var memory = MemoryStatus()
+    private var stats: SystemStats { .shared }
+    private var theme: Theme { Themes.shared.current }
     private var focusEnd: Date? { didSet { Live.shared.focusEnd = focusEnd; screenIsland.update() } }
     private var ticker: Timer?
     private var focusTicker: Timer?
@@ -299,9 +308,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
-        wire(trayButton, #selector(openIsland))
+        trayButton.target = self
+        trayButton.action = #selector(openIsland)
         wire(timerButton, #selector(toggleFocus))
-        wire(memoryButton, #selector(openActivityMonitor))
+        wire(systemButton, #selector(openSystem))
         wire(batteryButton, #selector(openBatterySettings))
         wire(awakeButton, #selector(toggleAwake))
         wire(calendarButton, #selector(calendarTapped))
@@ -317,9 +327,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         trayItem.view = trayButton
         if !SystemTouchBar.addToControlStrip(trayItem) {
             alert("The Touch Bar could not be reached",
-                  "This version of macOS doesn't offer the private calls TouchIsland uses.")
+                  "This version of macOS doesn't offer the private calls \(appName) uses.")
         }
 
+        addHolds()
+        Themes.shared.changed = { [weak self] in self?.recolor() }
+        Themes.shared.start()
+        saver.start = { [weak self] in self?.startSaver() }
+        saver.stop = { [weak self] in self?.stopSaver() }
+        Live.shared.previewSaver = { [weak self] in self?.saver.preview() }
         buildMainBar()
         connectScreenIsland()
         NowPlaying.shared.onChange = { [weak self] isNew in self?.musicChanged(isNew) }
@@ -352,9 +368,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         return false
     }
 
-    private func wire(_ button: NSButton, _ action: Selector) {
-        button.target = self
-        button.action = action
+    private func wire(_ button: BarButton, _ action: Selector) {
+        button.tap = { [weak self, weak button] in _ = self?.perform(action, with: button) }
     }
 
     private func buildMenu() {
@@ -370,7 +385,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         menu.addItem(.separator())
         menu.addItem(withTitle: "Settings…", action: #selector(openAppSettings),
                      keyEquivalent: ",").target = self
-        menu.addItem(withTitle: "Quit TouchIsland",
+        menu.addItem(withTitle: "Quit \(appName)",
                      action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
     }
@@ -400,6 +415,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     @objc private func openAppSettings() { SettingsWindow.show() }
     @objc private func screensChanged() { screenIsland.update() }
 
+    /// A new theme, or the Mac switched between light and dark.
+    private func recolor() {
+        updateTimerLabel()
+        updateBatteryLabel()
+        updateAwakeLabel()
+        for button in [calendarButton, weatherButton, shelfButton] { button.bezelColor = theme.button }
+        mediaView.update()
+        rebuild()
+    }
+
     @objc private func prefsChanged() {
         clips = Array(clips.prefix(Prefs.shared.maxClips))
         mediaView.update()
@@ -408,8 +433,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         updateWeatherLabel()
         screenIsland.update()
         dragWatcher.set(Prefs.shared.screenIsland && Prefs.shared.shelf)
+        rebuild()
+    }
+
+    private func rebuild() {
         // The banner follows its own settings, so leave it running.
-        if pageBar?.isVisible == true, pageItems == [ID.banner] { return }
+        if saver.isRunning || (pageBar?.isVisible == true && pageItems == [ID.banner]) { return }
         // Swap in a rebuilt bar, and keep the island open if it was.
         let wasOpen = mainBar.isVisible || pageBar?.isVisible == true
         if wasOpen {
@@ -439,12 +468,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         let item = NSCustomTouchBarItem(identifier: identifier)
         switch identifier {
         case ID.esc:
-            let button = NSButton(title: "esc", target: self, action: #selector(sendEscape))
+            let button = BarButton()
+            button.title = "esc"
+            button.bezelColor = theme.button
+            wire(button, #selector(sendEscape))
+            button.hold = { [weak self] in
+                .choices([HoldChoice(title: "Force Quit…") { self?.sendKey(53, [.maskCommand, .maskAlternate]) },
+                          HoldChoice(title: "Sleep display") { self?.sleepDisplay() }])
+            }
             button.widthAnchor.constraint(equalToConstant: 48).isActive = true
             button.setAccessibilityLabel("Escape")
             item.view = button
         case ID.more:
-            item.view = iconButton(Icons.more, #selector(openMore))
+            item.view = iconButton(Icons.more, #selector(openMore)) { [weak self] in
+                .choices([HoldChoice(title: "Settings…", image: Icons.settings.image) { SettingsWindow.show() },
+                          HoldChoice(title: "Banner", image: Icons.banner.image) { self?.openBanner() },
+                          HoldChoice(title: "System", image: Icons.system.image) { self?.openSystem() }])
+            }
         case ID.back:
             item.view = iconButton(Icons.back, #selector(closePage))
         case ID.scroll:
@@ -458,10 +498,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             banner.widthAnchor.constraint(equalToConstant: 940).isActive = true
             banner.heightAnchor.constraint(equalToConstant: 30).isActive = true
             item.view = banner
+        case ID.saver:
+            let banner = BannerView()
+            // The whole Touch Bar, or what macOS leaves of it.
+            banner.widthAnchor.constraint(greaterThanOrEqualToConstant: 900).isActive = true
+            let whole = banner.widthAnchor.constraint(equalToConstant: 1085)
+            whole.priority = .defaultLow
+            whole.isActive = true
+            banner.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            banner.tap = { [weak self] in self?.saver.end() }
+            item.view = banner
+        case ID.system:
+            let page = SystemPage()
+            systemPage = page
+            let activity = BarButton()
+            activity.title = "Activity Monitor"
+            activity.bezelColor = theme.button
+            wire(activity, #selector(openActivityMonitor))
+            item.view = scrolling([page, activity])
         case ID.shelf:
             item.view = makeShelfList()
         case ID.airDrop:
-            let button = NSButton(title: "", target: self, action: #selector(airDropAll))
+            let button = BarButton()
+            wire(button, #selector(airDropAll))
             Icons.airDrop.show(on: button, text: "AirDrop")
             button.bezelColor = .systemBlue
             item.view = button
@@ -484,14 +543,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private func makeView(_ widget: Widget) -> NSView {
         switch widget {
         case .media: return mediaView
-        case .previous: return iconButton(Icons.previous, #selector(previousTrack))
-        case .next: return iconButton(Icons.next, #selector(nextTrack))
+        case .previous: return iconButton(Icons.previous, #selector(previousTrack)) { Self.skips([-30, -15, -10]) }
+        case .next: return iconButton(Icons.next, #selector(nextTrack)) { Self.skips([10, 15, 30, 60]) }
         case .timer: return timerButton
-        case .memory: return memoryButton
-        case .clips: return iconButton(Icons.clips, #selector(openClips))
-        case .apps: return iconButton(Icons.apps, #selector(openDock))
+        case .memory: return systemButton
+        case .clips: return iconButton(Icons.clips, #selector(openClips)) { [weak self] in self?.clipChoices() }
+        case .apps: return iconButton(Icons.apps, #selector(openDock)) { Self.appChoices() }
         case .dock: return makeDock(maxWidth: Widget.dock.width)
-        case .banner: return iconButton(Icons.banner, #selector(openBanner))
+        case .banner: return iconButton(Icons.banner, #selector(openBanner)) { [weak self] in
+            .choices(BannerStyle.allCases.map { style in
+                HoldChoice(title: style.name, isCurrent: style.rawValue == Prefs.shared.bannerStyle) {
+                    Prefs.shared.bannerStyle = style.rawValue
+                    self?.openBanner()
+                }
+            })
+        }
         case .shelf: return shelfButton
         case .battery: return batteryButton
         case .awake: return awakeButton
@@ -500,11 +566,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         case .status:
             let view = StatusView()
             statusView = view
-            return view
+            return view.asButton { [weak self] in self?.openSettings("com.apple.Date-Time-Settings.extension") } hold: { [weak self] in
+                .choices([HoldChoice(title: "Wi-Fi") { self?.openSettings("com.apple.wifi-settings-extension") },
+                          HoldChoice(title: "Date & Time") { self?.openSettings("com.apple.Date-Time-Settings.extension") },
+                          HoldChoice(title: "Battery") { self?.openBatterySettings() }])
+            }
         case .controls:
             let stack = NSStackView(views: [
-                LevelButton(.brightness, target: self, action: #selector(openSlider(_:))),
-                LevelButton(.volume, target: self, action: #selector(openSlider(_:))),
+                LevelButton(.brightness) { [weak self] in self?.openSlider($0) },
+                LevelButton(.volume) { [weak self] in self?.openSlider($0) },
             ])
             stack.spacing = 8
             return stack
@@ -545,8 +615,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         return scroll
     }
 
-    private func iconButton(_ icon: Icon, _ action: Selector) -> NSButton {
-        let button = NSButton(title: "", target: self, action: action)
+    private func iconButton(_ icon: Icon, _ action: Selector,
+                            hold: (() -> HoldContent?)? = nil) -> NSButton {
+        let button = BarButton()
+        wire(button, action)
+        button.hold = hold
+        button.bezelColor = theme.button
         icon.show(on: button)
         if icon.image != nil || icon.fallback.count == 1 {
             button.widthAnchor.constraint(equalToConstant: 44).isActive = true
@@ -560,7 +634,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: "\n", with: " ")
             let title = line.count > 22 ? String(line.prefix(22)) + "…" : line
-            let button = NSButton(title: title, target: self, action: #selector(copyClip(_:)))
+            let button = BarButton()
+            button.title = title
+            button.bezelColor = theme.button
+            wire(button, #selector(copyClip(_:)))
             button.tag = index
             return button
         }
@@ -574,6 +651,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         pageBar = nil
         dockView?.reload()
         SystemTouchBar.present(mainBar, fullWidth: Prefs.shared.fullWidth)
+        slideIn(mainBar, from: -24)
+    }
+
+    /// The items arrive one after another, from the side the page comes from.
+    private func slideIn(_ bar: NSTouchBar, from distance: CGFloat) {
+        for (index, id) in bar.itemIdentifiers.enumerated() {
+            if let view = bar.item(forIdentifier: id)?.view {
+                Motion.enter(view, from: distance, delay: Double(index) * 0.025)
+            }
+        }
+    }
+
+    // MARK: Screen saver
+
+    private func startSaver() {
+        let isPage = pageBar?.isVisible == true
+        pageBeforeSaver = (pageItems, mainBar.isVisible || isPage, isPage)
+        openPage([ID.saver], fullWidth: true, back: false)
+    }
+
+    /// Puts back whatever was on the Touch Bar before.
+    private func stopSaver() {
+        let before = pageBeforeSaver
+        pageBeforeSaver = nil
+        if before?.wasPage == true, let items = before?.items, items != [ID.saver] {
+            openPage(items, fullWidth: items == [ID.banner])
+        } else if before?.wasOpen == true {
+            openIsland()
+        } else if let pageBar {
+            SystemTouchBar.dismiss(pageBar)
+            self.pageBar = nil
+        }
     }
 
     /// Brings the Control Strip button back whenever the island or a page closes.
@@ -587,19 +696,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         }
     }
 
-    private func openPage(_ items: [NSTouchBarItem.Identifier], fullWidth: Bool = false) {
+    private func openPage(_ items: [NSTouchBarItem.Identifier], fullWidth: Bool = false,
+                          back: Bool = true) {
         pageItems = items
         let bar = NSTouchBar()
         bar.delegate = self
-        bar.defaultItemIdentifiers = [ID.back] + items
+        bar.defaultItemIdentifiers = (back ? [ID.back] : []) + items
         SystemTouchBar.dismiss(pageBar ?? mainBar)
         pageBar = bar
         pageVisibility = watchVisibility(of: bar)
         SystemTouchBar.present(bar, fullWidth: fullWidth || Prefs.shared.fullWidth)
+        slideIn(bar, from: 40)
     }
 
     @objc private func closePage() { openIsland() }
     @objc private func openClips() { openPage([ID.clipList]) }
+    @objc private func openSystem() {
+        stats.read(details: true)
+        openPage([ID.system])
+    }
     @objc private func openDock() { openPage([ID.dockPage]) }
     @objc private func openBanner() { openPage([ID.banner], fullWidth: true) }
 
@@ -629,7 +744,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         }
         return scrolling(items.enumerated().map { index, item in
             let name = item.name.count > 20 ? String(item.name.prefix(19)) + "…" : item.name
-            let button = NSButton(title: name, target: self, action: #selector(airDropOne(_:)))
+            let button = BarButton()
+            button.title = name
+            button.bezelColor = theme.button
+            wire(button, #selector(airDropOne(_:)))
             let picture = item.picture.copy() as? NSImage
             let scale = 22 / max(1, item.picture.size.width, item.picture.size.height)
             picture?.size = NSSize(width: item.picture.size.width * scale, height: item.picture.size.height * scale)
@@ -656,18 +774,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     // MARK: Refresh
 
     @objc private func refresh() {
-        memory = MemoryStatus.read()
-        let text = Prefs.shared.showSwap && memory.swapGB >= 0.1
-            ? String(format: "%.1f GB +%.1f swap", memory.usedGB, memory.swapGB)
-            : String(format: "%.1f GB", memory.usedGB)
-        Icons.memory.show(on: memoryButton, text: text)
-        memoryButton.bezelColor = memory.color.blended(withFraction: 0.45, of: .black)
+        let showsDetails = systemPage?.window != nil || Prefs.shared.systemShows == "heat"
+        stats.read(details: showsDetails)
+        updateSystemLabel()
+        if let systemPage, systemPage.window != nil { systemPage.update() }
+        saver.check()
         updateTray()
         checkClipboard()
         // These only cost anything while they are on the Touch Bar.
         if let statusView, statusView.window != nil { statusView.update() }
         if let dockView, dockView.window != nil { dockView.updateBadges() }
         if weatherButton.window != nil { updateWeatherLabel() }
+    }
+
+    private func updateSystemLabel() {
+        let memory = stats.memory, cpu = "\(Int((stats.cpu * 100).rounded()))%"
+        let ram = Prefs.shared.showSwap && memory.swapGB >= 0.1
+            ? String(format: "%.1f+%.1f GB", memory.usedGB, memory.swapGB)
+            : String(format: "%.1f GB", memory.usedGB)
+        let text: String
+        switch Prefs.shared.systemShows {
+        case "cpu": text = cpu
+        case "memory": text = ram
+        case "heat": text = stats.temperature.map { "\(Int($0.rounded()))°C" } ?? cpu
+        default: text = cpu + "  " + ram
+        }
+        Icons.system.show(on: systemButton, text: text)
+        systemButton.setAccessibilityLabel("System: CPU \(cpu), memory \(ram)")
+        // The worse of the two decides the colour.
+        let color = memory.pressure == 4 || stats.cpu > 0.85 ? NSColor.systemRed
+            : memory.pressure == 2 || stats.cpu > 0.6 ? .systemOrange : .systemGreen
+        systemButton.bezelColor = color.blended(withFraction: 0.45, of: .black)
     }
 
     private func updateTray() {
@@ -677,10 +814,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             showTray(battery.isPluggedIn ? Icons.pluggedIn : Icons.unplugged,
                      text: "\(battery.percent)%", color: color)
         } else if let end = focusEnd {
-            showTray(Icons.focusTray, text: clock(until: end), color: .systemIndigo)
+            showTray(Icons.focusTray, text: clock(until: end), color: theme.activeButton)
         } else {
             showTray(NowPlaying.shared.isPlaying ? Icons.playingTray : Icons.idle,
-                     color: memory.pressure > 1 ? memory.color : nil)
+                     color: stats.memory.pressure > 1 ? stats.memory.color : nil)
         }
     }
 
@@ -702,7 +839,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         updateTray()
         let music = NowPlaying.shared
         if isNewTrack, music.isPlaying, Prefs.shared.screenTrackPeek, !screenIsland.model.isOpen {
-            screenIsland.show(.init(symbol: "music.note", text: music.line, color: .white))
+            screenIsland.show(.init(symbol: "music.note", text: music.line, color: nil))
         } else {
             screenIsland.update()
         }
@@ -713,8 +850,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     // MARK: Brightness and volume
 
-    @objc private func openSlider(_ sender: LevelButton) {
-        openPage(sender.kind == .brightness ? [ID.brightness] : [ID.mute, ID.volume])
+    private func openSlider(_ kind: LevelButton.Kind) {
+        openPage(kind == .brightness ? [ID.brightness] : [ID.mute, ID.volume])
     }
 
     @objc private func brightnessSlid(_ slider: NSSlider) {
@@ -749,15 +886,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     // MARK: Focus timer
 
     @objc private func toggleFocus() {
-        if focusEnd == nil {
-            focusEnd = Date().addingTimeInterval(TimeInterval(Prefs.shared.focusMinutes * 60))
+        if focusEnd == nil { startFocus(minutes: Prefs.shared.focusMinutes) } else { stopFocus() }
+        updateTimerLabel()
+        updateTray()
+    }
+
+    private func startFocus(minutes: Int) {
+        focusEnd = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        if focusTicker == nil {
             let timer = Timer(timeInterval: 1, target: self, selector: #selector(focusTick),
                               userInfo: nil, repeats: true)
             timer.tolerance = 0.1
             RunLoop.main.add(timer, forMode: .common)
             focusTicker = timer
-        } else {
-            stopFocus()
         }
         updateTimerLabel()
         updateTray()
@@ -790,7 +931,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         } else {
             Icons.focus.show(on: timerButton, text: "\(Prefs.shared.focusMinutes)m")
         }
-        timerButton.bezelColor = focusEnd == nil ? nil : .systemIndigo
+        timerButton.bezelColor = focusEnd == nil ? theme.button : theme.activeButton
     }
 
     private func clock(until end: Date) -> String {
@@ -855,7 +996,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
                 symbol: battery.isPluggedIn ? "bolt.fill" : becameLow ? "battery.25" : "battery.75",
                 text: (battery.isPluggedIn ? "Charging " : becameLow ? "Low battery " : "On battery ")
                     + "\(battery.percent)%",
-                color: battery.isPluggedIn ? .green : becameLow ? .red : .white))
+                color: battery.isPluggedIn ? .green : becameLow ? .red : nil))
             updateTray()                 // the regular refresh puts the usual icon back
         }
     }
@@ -868,7 +1009,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         Icons.battery(battery)
             .show(on: batteryButton, text: "\(battery.percent)%")
         let isLow = !battery.isPluggedIn && battery.percent <= lowBatteryPercent
-        batteryButton.bezelColor = isLow ? .systemRed : nil
+        batteryButton.bezelColor = isLow ? .systemRed : theme.button
     }
 
     @objc private func openBatterySettings() {
@@ -878,19 +1019,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     // MARK: Keep awake
 
     @objc private func toggleAwake() {
+        awakeEnd?.invalidate()
+        awakeEnd = nil
         if let assertion = awakeAssertion {
             IOPMAssertionRelease(assertion)
             awakeAssertion = nil
         } else {
-            // macOS drops this by itself if TouchIsland quits.
+            // macOS drops this by itself if Archipelago quits.
             var assertion = IOPMAssertionID(0)
             let result = IOPMAssertionCreateWithName(
                 kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
                 IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                "TouchIsland keep awake" as CFString, &assertion)
+                "Archipelago keep awake" as CFString, &assertion)
             if result == kIOReturnSuccess { awakeAssertion = assertion }
         }
         updateAwakeLabel()
+    }
+
+    private func stayAwake(minutes: Int) {
+        if awakeAssertion == nil { toggleAwake() }
+        awakeEnd?.invalidate()
+        awakeEnd = Timer.scheduledTimer(withTimeInterval: Double(minutes) * 60, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.awakeAssertion != nil else { return }
+                self.toggleAwake()
+            }
+        }
+        awakeEnd?.tolerance = 10
     }
 
     private func updateAwakeLabel() {
@@ -898,7 +1053,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         Live.shared.isAwake = isOn
         (isOn ? Icons.awakeOn : Icons.awakeOff)
             .show(on: awakeButton, text: isOn ? "Awake on" : "Awake off")
-        awakeButton.bezelColor = isOn ? .systemIndigo : nil
+        awakeButton.bezelColor = isOn ? theme.activeButton : theme.button
     }
 
     // MARK: Calendar
@@ -915,17 +1070,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             Icons.calendar.show(on: calendarButton, text: "Show next event")
             return
         }
+        let text = nextEvents().first.map(Self.describe)
+        Icons.calendar.show(on: calendarButton, text: text ?? "No events in 24h")
+        Live.shared.nextEvent = text
+    }
+
+    private func nextEvents() -> [EKEvent] {
         let now = Date()
         let search = eventStore.predicateForEvents(
             withStart: now, end: now.addingTimeInterval(24 * 60 * 60), calendars: nil)
-        let event = eventStore.events(matching: search)
-            .filter { !$0.isAllDay && $0.startDate > now }
-            .min { $0.startDate < $1.startDate }
-        let text = event.map {
-            $0.startDate.formatted(date: .omitted, time: .shortened) + " " + ($0.title ?? "Event")
-        }
-        Icons.calendar.show(on: calendarButton, text: text ?? "No events in 24h")
-        Live.shared.nextEvent = text
+        return eventStore.events(matching: search).filter { !$0.isAllDay && $0.startDate > now }
+            .sorted { $0.startDate < $1.startDate }
+    }
+
+    private static func describe(_ event: EKEvent) -> String {
+        event.startDate.formatted(date: .omitted, time: .shortened) + " " + (event.title ?? "Event")
     }
 
     @objc private func calendarTapped() {
@@ -963,10 +1122,107 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         // Sending a key press needs the Accessibility permission; macOS asks the first time.
         let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
         guard AXIsProcessTrustedWithOptions(options) else { return }
+        sendKey(53, [])
+    }
+
+    private func sendKey(_ key: CGKeyCode, _ flags: CGEventFlags) {
         for isDown in [true, false] {
-            CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: isDown)?
-                .post(tap: .cghidEventTap)
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: isDown)
+            event?.flags = flags
+            event?.post(tap: .cghidEventTap)
         }
+    }
+
+    private func sleepDisplay() {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        process.arguments = ["displaysleepnow"]
+        try? process.run()
+    }
+
+    // MARK: Press and hold
+
+    private func addHolds() {
+        timerButton.hold = { [weak self] in
+            guard let self else { return nil }
+            @MainActor func start(_ minutes: Int) {
+                self.startFocus(minutes: minutes)
+                self.updateTimerLabel()
+                self.updateTray()
+            }
+            if let end = self.focusEnd {
+                let left = Int(end.timeIntervalSinceNow / 60)
+                return .choices([HoldChoice(title: "Stop") { self.toggleFocus() }] + [5, 10, 15, 30].map { extra in
+                    HoldChoice(title: "+\(extra)m") { start(left + extra) }
+                })
+            }
+            let usual = Prefs.shared.focusMinutes
+            return .choices(Set([5, 10, 15, 25, 45, 60, 90, usual]).sorted().map { minutes in
+                HoldChoice(title: "\(minutes)m", isCurrent: minutes == usual) { start(minutes) }
+            })
+        }
+        systemButton.hold = {
+            .choices([("both", "CPU + memory"), ("cpu", "CPU"), ("memory", "Memory"), ("heat", "Temperature")].map { id, name in
+                HoldChoice(title: name, isCurrent: Prefs.shared.systemShows == id) { Prefs.shared.systemShows = id }
+            })
+        }
+        awakeButton.hold = { [weak self] in
+            guard let self else { return nil }
+            var choices = [(15, "15m"), (30, "30m"), (60, "1h"), (120, "2h"), (240, "4h")].map { minutes, name in
+                HoldChoice(title: name) { self.stayAwake(minutes: minutes) }
+            }
+            choices.append(HoldChoice(title: self.awakeAssertion == nil ? "Until I stop it" : "Turn off") { self.toggleAwake() })
+            return .choices(choices)
+        }
+        batteryButton.hold = { [weak self] in
+            .choices([HoldChoice(title: "Battery settings") { self?.openBatterySettings() },
+                      HoldChoice(title: "Sleep display") { self?.sleepDisplay() }])
+        }
+        calendarButton.hold = { [weak self] in
+            guard let self, self.canReadCalendar else { return nil }
+            let events = self.nextEvents().prefix(4)
+            return .choices(events.map { event in
+                HoldChoice(title: Self.describe(event)) { self.calendarTapped() }
+            })
+        }
+        weatherButton.hold = {
+            .choices([HoldChoice(title: "°C", isCurrent: !Prefs.shared.fahrenheit) { Prefs.shared.fahrenheit = false },
+                      HoldChoice(title: "°F", isCurrent: Prefs.shared.fahrenheit) { Prefs.shared.fahrenheit = true },
+                      HoldChoice(title: "Change city…") { SettingsWindow.show(.status) }])
+        }
+        shelfButton.hold = {
+            guard !Shelf.shared.items.isEmpty else { return nil }
+            return .choices([HoldChoice(title: "AirDrop all", image: Icons.airDrop.image) { Shelf.shared.airDrop() },
+                             HoldChoice(title: "Clear") { Shelf.shared.clear() }])
+        }
+    }
+
+    private static func skips(_ seconds: [Int]) -> HoldContent? {
+        let music = NowPlaying.shared
+        guard music.duration > 1 else { return nil }
+        return .choices(seconds.map { step in
+            HoldChoice(title: step > 0 ? "+\(step)s" : "−\(-step)s") {
+                music.seek(to: min(music.duration, max(0, music.position(at: Date()) + Double(step))))
+            }
+        })
+    }
+
+    private func clipChoices() -> HoldContent? {
+        .choices(clips.prefix(5).map { text in
+            let line = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ")
+            return HoldChoice(title: String(line.prefix(24))) {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+        })
+    }
+
+    private static func appChoices() -> HoldContent? {
+        .choices(DockReader.apps(finder: Prefs.shared.dockFinder, onlyRunning: true).map { app in
+            HoldChoice(title: "", image: DockReader.icon(for: app.url), isCurrent: app.isFront) {
+                if !app.isFront { DockReader.open(app) }
+            }
+        })
     }
 
     @objc private func openActivityMonitor() {

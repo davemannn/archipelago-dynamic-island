@@ -8,10 +8,10 @@ extension NSGestureRecognizer {
 
 // MARK: - Now playing
 
-/// Album art, track and moving bars. Tap to play or pause, swipe to change track.
+/// Album art, track and moving bars. Tap to play or pause, swipe to change track, hold to seek.
 @MainActor
 final class MediaView: NSStackView {
-    private let button = NSButton(title: "", target: nil, action: nil)
+    private let button = BarButton()
     private let bars = BarsView()
     private var artSource: NSImage?
     private var artIcon: NSImage?
@@ -22,14 +22,20 @@ final class MediaView: NSStackView {
         spacing = 5
         addArrangedSubview(button)
         addArrangedSubview(bars)
-        button.target = self
-        button.action = #selector(tapped)
+        button.tap = { NowPlaying.shared.playPause() }
+        button.swipe = { $0 > 0 ? NowPlaying.shared.next() : NowPlaying.shared.previous() }
+        button.hold = {
+            let music = NowPlaying.shared
+            guard music.duration > 1 else { return nil }
+            let length = music.duration
+            return .level(value: music.position(at: Date()) / length, image: Icons.play.image,
+                          text: { String(format: "%d:%02d", Int($0 * length) / 60, Int($0 * length) % 60) },
+                          set: { _ in }, done: { music.seek(to: $0 * length) })
+        }
         button.lineBreakMode = .byTruncatingTail
         button.setContentHuggingPriority(.init(1), for: .horizontal)
         button.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         widthLimit.isActive = true
-        addGestureRecognizer(NSPanGestureRecognizer(
-            target: self, action: #selector(swiped(_:))).forTouchBar())
         update()
     }
     required init?(coder: NSCoder) { nil }
@@ -39,7 +45,7 @@ final class MediaView: NSStackView {
         widthLimit.constant = CGFloat(prefs.mediaWidth)
         if music.player == nil {
             Icons.noMusic.show(on: button, text: "Nothing playing")
-            button.bezelColor = nil
+            button.bezelColor = Themes.shared.current.button
         } else {
             (music.isPlaying ? Icons.pause : Icons.play).show(on: button, text: music.line)
             if prefs.showArt, let art = music.art {
@@ -51,20 +57,12 @@ final class MediaView: NSStackView {
                 button.imagePosition = .imageLeading
             }
             button.bezelColor = prefs.tintFromArt
-                ? music.tint?.blended(withFraction: 0.55, of: .black) : nil
+                ? music.tint?.blended(withFraction: 0.55, of: .black)
+                    ?? Themes.shared.current.button : Themes.shared.current.button
         }
         bars.color = prefs.tintFromArt ? music.tint ?? .white : .white
         bars.isMoving = music.isPlaying
         bars.isHidden = !(prefs.showBars && music.isPlaying)
-    }
-
-    @objc private func tapped() { NowPlaying.shared.playPause() }
-
-    @objc private func swiped(_ pan: NSPanGestureRecognizer) {
-        let distance = pan.translation(in: self).x
-        button.alphaValue = pan.state == .changed ? max(0.4, 1 - abs(distance) / 150) : 1
-        guard pan.state == .ended, abs(distance) > 30 else { return }
-        if distance > 0 { NowPlaying.shared.next() } else { NowPlaying.shared.previous() }
     }
 }
 
@@ -72,16 +70,13 @@ final class MediaView: NSStackView {
 
 @MainActor
 final class DockView: NSScrollView {
-    private final class AppButton: NSButton {
+    private final class AppButton: BarButton {
         var app: DockApp?
         private let dot = CALayer()
         private let badge = NSTextField(labelWithString: "")
 
-        init(target: AnyObject, action: Selector) {
-            super.init(frame: .zero)
-            self.target = target
-            self.action = action
-            title = ""
+        override init() {
+            super.init()
             isBordered = false
             imagePosition = .imageOnly
             wantsLayer = true
@@ -159,12 +154,18 @@ final class DockView: NSScrollView {
         if apps.map(\.url) != shown.map(\.url) || hasTrash != prefs.dockTrash {
             stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
             for app in apps {
-                let button = AppButton(target: self, action: #selector(open(_:)))
+                let button = AppButton()
+                button.tap = { [weak button] in if let app = button?.app { DockReader.open(app) } }
+                button.hold = { [weak button] in button?.app.map(DockReader.choices) }
                 button.image = DockReader.icon(for: app.url)
                 stack.addArrangedSubview(button)
             }
             if prefs.dockTrash {
-                let trash = AppButton(target: self, action: #selector(open(_:)))
+                let trash = AppButton()
+                trash.tap = {
+                    NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser
+                        .appendingPathComponent(".Trash"))
+                }
                 trash.image = NSImage(named: NSImage.trashFullName)?.copy() as? NSImage
                 trash.image?.size = NSSize(width: 24, height: 24)
                 trash.show(running: false, front: false)
@@ -186,15 +187,6 @@ final class DockView: NSScrollView {
         let badges = Prefs.shared.dockBadges ? DockReader.badges() : [:]
         for case let button as AppButton in stack.arrangedSubviews {
             if let app = button.app { button.show(badge: badges[app.name]) }
-        }
-    }
-
-    @objc private func open(_ sender: NSButton) {
-        if let app = (sender as? AppButton)?.app {
-            DockReader.open(app)
-        } else {
-            NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent(".Trash"))
         }
     }
 }
@@ -249,22 +241,25 @@ final class StatusView: NSStackView {
 
 // MARK: - Brightness and volume
 
-/// Tap to open the slider, or slide a finger along the button to change the level directly.
+/// Tap for the slider page. Hold or slide on it to change the level straight away.
 @MainActor
-final class LevelButton: NSButton {
+final class LevelButton: BarButton {
     enum Kind { case brightness, volume }
     let kind: Kind
-    private var startLevel: Float = 0
 
-    init(_ kind: Kind, target: AnyObject, action: Selector) {
+    init(_ kind: Kind, tap: @escaping (Kind) -> Void) {
         self.kind = kind
-        super.init(frame: .zero)
-        self.target = target
-        self.action = action
-        (kind == .brightness ? Icons.brightness : Icons.volume).show(on: self)
+        super.init()
+        let icon = kind == .brightness ? Icons.brightness : Icons.volume
+        icon.show(on: self)
+        bezelColor = Themes.shared.current.button
+        self.tap = { tap(kind) }
+        slidesAtOnce = true
+        hold = {
+            .level(value: Double(Self.level(kind)), image: icon.image, text: { "\(Int(($0 * 100).rounded()))%" },
+                   set: { Self.set(kind, Float($0)) }, done: { _ in })
+        }
         widthAnchor.constraint(equalToConstant: 44).isActive = true
-        addGestureRecognizer(NSPanGestureRecognizer(
-            target: self, action: #selector(slid(_:))).forTouchBar())
     }
     required init?(coder: NSCoder) { nil }
 
@@ -277,11 +272,24 @@ final class LevelButton: NSButton {
             if level > 0, Volume.isMuted { Volume.isMuted = false }
         }
     }
+}
 
-    @objc private func slid(_ pan: NSPanGestureRecognizer) {
-        if pan.state == .began { startLevel = Self.level(kind) }
-        if pan.state == .changed {
-            Self.set(kind, startLevel + Float(pan.translation(in: self).x / 200))
-        }
+extension NSView {
+    /// Puts a borderless button over a view that only shows things, so it can be tapped and held.
+    @MainActor
+    func asButton(tap: @escaping () -> Void, hold: @escaping () -> HoldContent?) -> NSView {
+        let button = BarButton()
+        button.isBordered = false
+        button.tap = tap
+        button.hold = hold
+        translatesAutoresizingMaskIntoConstraints = false
+        button.addSubview(self)
+        NSLayoutConstraint.activate([
+            leadingAnchor.constraint(equalTo: button.leadingAnchor, constant: 4),
+            trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -4),
+            centerYAnchor.constraint(equalTo: button.centerYAnchor),
+            button.heightAnchor.constraint(equalToConstant: 30),
+        ])
+        return button
     }
 }

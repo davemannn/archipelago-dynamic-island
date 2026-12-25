@@ -604,6 +604,9 @@ final class BannerView: NSView {
     private var made = ""                // what the current picture was made from
     private var tileWidth: CGFloat = 0
 
+    /// Replaces "next style" when set.
+    var tap: (() -> Void)?
+
     init() {
         super.init(frame: NSRect(x: 0, y: 0, width: 300, height: 30))
         wantsLayer = true
@@ -611,7 +614,7 @@ final class BannerView: NSView {
         layer?.cornerRadius = 6
         strip.anchorPoint = .zero
         layer?.addSublayer(strip)
-        addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(nextStyle)).forTouchBar())
+        addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(tapped)).forTouchBar())
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         NotificationCenter.default.addObserver(self, selector: #selector(update), name: Prefs.changed, object: nil)
@@ -620,9 +623,11 @@ final class BannerView: NSView {
 
     override func layout() { super.layout(); update() }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); made = ""; update() }
-    override func accessibilityPerformPress() -> Bool { nextStyle(); return true }
+    override func accessibilityPerformPress() -> Bool { tapped(); return true }
 
-    @objc private func nextStyle() {
+    @objc private func tapped() { if let tap { tap() } else { nextStyle() } }
+
+    private func nextStyle() {
         let all = BannerStyle.allCases, prefs = Prefs.shared
         let now = all.firstIndex { $0.rawValue == prefs.bannerStyle } ?? 0
         prefs.bannerStyle = all[(now + 1) % all.count].rawValue

@@ -1,5 +1,5 @@
 // A place to park files for a moment. It only remembers where they are: nothing is copied,
-// moved or deleted, and the list is forgotten when TouchIsland quits.
+// moved or deleted, and the list is forgotten when Archipelago quits.
 import AppKit
 import QuickLookThumbnailing
 
