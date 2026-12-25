@@ -246,7 +246,11 @@ struct ScreenIslandPreview: View {
     @StateObject private var model = IslandModel(isPreview: true)
     @ObservedObject private var prefs = Prefs.shared
     @ObservedObject private var music = NowPlaying.shared
+    @ObservedObject private var live = Live.shared
     @Environment(\.colorScheme) private var scheme
+    @State private var hasNotch = ScreenIsland.notch(of: NSScreen.screens.first) != nil
+
+    private var menuBar: CGFloat { hasNotch ? 32 : 24 }
 
     var body: some View {
         VStack(spacing: 8) {
@@ -264,32 +268,59 @@ struct ScreenIslandPreview: View {
                     Image(systemName: "wifi")
                     Text(Date(), format: .dateTime.hour().minute())
                 }
-                .font(.system(size: 12)).padding(.horizontal, 14).frame(height: 24)
+                .font(.system(size: 12)).padding(.horizontal, 14).frame(height: menuBar)
                 .background(.ultraThinMaterial)
                 if prefs.screenIsland {
                     IslandView(model: model, tap: { setOpen(true) })
-                        .frame(width: 520, height: 180, alignment: .top)
+                        .frame(width: 520, height: 200, alignment: .top)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
+                if hasNotch {
+                    UnevenNotch().fill(.black).frame(width: 185, height: 32).allowsHitTesting(false)
+                }
             }
-            .frame(height: 196)
+            .frame(height: 206)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .onHover { if prefs.screenHover { setOpen($0) } }
             .animation(.spring(response: 0.4, dampingFraction: 0.8), value: prefs.screenIsland)
-            Text(prefs.screenHover ? "Move the pointer over the preview to open the island." : "Click the island to open it.")
-                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text(prefs.screenHover ? "Move the pointer over the preview to open the island." : "Click the island to open it.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Picker("Preview", selection: $hasNotch) {
+                    Text("Without notch").tag(false)
+                    Text("With notch").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize()
+            }
         }
-        .onAppear { if !model.isOpen { model.size = ScreenIsland.restingSize } }
+        .onAppear { show(notch: hasNotch) }
+        .onChange(of: hasNotch) { show(notch: $0) }
         .onChange(of: music.player) { _ in resize() }
+        .onChange(of: live.focusEnd) { _ in resize() }
+        .onChange(of: live.notice) { _ in resize() }
         .onChange(of: prefs.screenIdle) { _ in resize() }
     }
 
+    private func show(notch: Bool) {
+        model.notch = notch ? CGSize(width: 185, height: 32) : nil
+        if !model.isOpen { model.size = model.restingSize } else { setOpen(true) }
+    }
+
     private func setOpen(_ open: Bool) {
-        guard open != model.isOpen || !open else { return }
-        model.animate(open: open, size: open ? IslandModel.openSize : ScreenIsland.restingSize)
+        model.animate(open: open, size: open ? model.openSize : model.restingSize)
     }
 
     private func resize() { if !model.isOpen { setOpen(false) } }
+}
+
+/// The camera housing: square at the top, round at the bottom.
+private struct UnevenNotch: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path(roundedRect: rect, cornerRadius: 9)
+        path.addRect(CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height / 2))
+        return path
+    }
 }
 
 // MARK: - Time buttons

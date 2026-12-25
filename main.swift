@@ -22,6 +22,13 @@ enum SystemTouchBar {
     private static let dfr = dlopen(
         "/System/Library/PrivateFrameworks/DFRFoundation.framework/DFRFoundation", RTLD_LAZY)
 
+    /// False on every Mac without a Touch Bar. The calls below exist there too, but do nothing.
+    static let isAvailable: Bool = {
+        guard let symbol = dlsym(dfr, "DFRGetScreenSize") else { return false }
+        typealias GetSize = @convention(c) () -> CGSize
+        return unsafeBitCast(symbol, to: GetSize.self)().width > 0
+    }()
+
     private static func implementation(_ cls: AnyClass, _ name: String) -> (Selector, IMP)? {
         let selector = NSSelectorFromString(name)
         guard let method = class_getClassMethod(cls, selector) else {
@@ -170,6 +177,23 @@ struct Icon {
         self.label = label
     }
 
+    /// The three islands of the app icon, in one colour.
+    init(logo label: String) {
+        let picture = NSImage(size: NSSize(width: 18, height: 16), flipped: false) { _ in
+            NSColor.black.setFill()
+            for pill in [NSRect(x: 7, y: 11.5, width: 9, height: 3.6), NSRect(x: 1, y: 5.9, width: 12, height: 4.4),
+                         NSRect(x: 9, y: 1.1, width: 7.5, height: 3.4)] {
+                NSBezierPath(roundedRect: pill, xRadius: pill.height / 2, yRadius: pill.height / 2).fill()
+            }
+            return true
+        }
+        picture.isTemplate = true
+        picture.accessibilityDescription = label
+        image = picture
+        fallback = "◉"
+        self.label = label
+    }
+
     @MainActor
     func show(on button: NSButton, text: String = "") {
         let title = image != nil ? text
@@ -184,7 +208,7 @@ struct Icon {
 
 /// Each icon is loaded once, the first time it is needed.
 enum Icons {
-    static let idle = Icon("circle.circle", fallback: "◉", label: "Open \(appName)")
+    static let idle = Icon(logo: "Open \(appName)")
     static let playingTray = Icon("music.note", fallback: "♪", label: "Open \(appName), music playing")
     static let focusTray = Icon("timer", fallback: "", label: "Open \(appName), focus timer", size: 11)
     static let pluggedIn = Icon("bolt.fill", fallback: "⚡︎", label: "Charger connected", size: 11)
@@ -339,7 +363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
         trayItem = NSCustomTouchBarItem(identifier: SystemTouchBar.trayID)
         trayItem.view = trayButton
-        if !SystemTouchBar.addToControlStrip(trayItem) {
+        if SystemTouchBar.isAvailable, !SystemTouchBar.addToControlStrip(trayItem) {
             alert("The Touch Bar could not be reached",
                   "This version of macOS doesn't offer the private calls \(appName) uses.")
         }
@@ -396,8 +420,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         let menu = NSMenu()
         menu.addItem(withTitle: "Open island", action: #selector(openIsland), keyEquivalent: "")
             .target = self
-        menu.addItem(withTitle: "Show name banner", action: #selector(openBanner), keyEquivalent: "")
-            .target = self
+        if SystemTouchBar.isAvailable {
+            menu.addItem(withTitle: "Show name banner", action: #selector(openBanner), keyEquivalent: "")
+                .target = self
+        }
         menu.addItem(withTitle: "Clear clipboard history", action: #selector(clearClips),
                      keyEquivalent: "").target = self
         menu.addItem(.separator())
@@ -693,6 +719,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     @objc private func openIsland() { showMain(animated: true) }
 
     private func showMain(animated: Bool) {
+        guard SystemTouchBar.isAvailable else { if animated { screenIsland.setOpen(true) }; return }
         page = nil
         dockView?.reload()
         show(mainItems, fullWidth: Prefs.shared.fullWidth, from: animated ? -16 : nil)
@@ -700,6 +727,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
 
     /// Puts these items on the Touch Bar, sliding in from one side.
     private func show(_ items: [NSTouchBarItem.Identifier], fullWidth: Bool, from distance: CGFloat?) {
+        guard SystemTouchBar.isAvailable else { return }
         HoldPopup.current?.close()
         showCount += 1
         let ids = items.map { NSTouchBarItem.Identifier($0.rawValue + "#\(showCount)") }
@@ -841,7 +869,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         stats.read(details: showsDetails)
         updateSystemLabel()
         if let systemPage, systemPage.window != nil { systemPage.update() }
-        saver.check()
+        if SystemTouchBar.isAvailable { saver.check() }
         updateTray()
         checkClipboard()
         // These only cost anything while they are on the Touch Bar.

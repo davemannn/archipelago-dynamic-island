@@ -42,6 +42,11 @@ enum SettingsTab: String, CaseIterable {
     case general = "General", look = "Themes", layout = "Touch Bar", banner = "Banner", music = "Now Playing"
     case dock = "Dock", status = "Status", screen = "Screen Island"
 
+    /// Without a Touch Bar, its pages have nothing to change.
+    @MainActor static var available: [SettingsTab] {
+        SystemTouchBar.isAvailable ? allCases : [.general, .look, .banner, .music, .screen]
+    }
+
     var symbol: String {
         switch self {
         case .general: return "gearshape"
@@ -66,7 +71,7 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) { ForEach(SettingsTab.allCases, id: \.self, content: tabButton) }
+            HStack(spacing: 6) { ForEach(SettingsTab.available, id: \.self, content: tabButton) }
                 .padding(.vertical, 10)
             Divider()
             Group {
@@ -111,8 +116,8 @@ struct SettingsView: View {
 
     private var general: some View {
         previewed {
-            TouchBarPreview(page: .only([.timer, .memory, .clips]))
-            if prefs.saverMinutes > 0 {
+            preview(.only([.timer, .memory, .clips]))
+            if SystemTouchBar.isAvailable && prefs.saverMinutes > 0 {
                 Banner().frame(height: 30).accessibilityLabel("Screen saver preview")
                     .transition(.opacity.combined(with: .scale(scale: 0.95)))
             }
@@ -125,7 +130,9 @@ struct SettingsView: View {
                         opensAtLogin = LoginItem.isOn
                     }))
                 if let loginError { Text(loginError).foregroundStyle(.red) }
-                Toggle("Open the Touch Bar island when \(appName) starts", isOn: $prefs.openAtStart)
+                if SystemTouchBar.isAvailable {
+                    Toggle("Open the Touch Bar island when \(appName) starts", isOn: $prefs.openAtStart)
+                }
             }
             Section("Tools") {
                 VStack(alignment: .leading, spacing: 8) {
@@ -144,19 +151,7 @@ struct SettingsView: View {
                 }
                 Toggle("Show swap beside memory", isOn: $prefs.showSwap)
             }
-            Section("Touch Bar screen saver") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Show the name banner when the Mac is idle for")
-                    TimeButtons(minutes: $prefs.saverMinutes, presets: [0.25, 0.5, 0.75, 1], range: 0.25...1, step: 0.25, never: true)
-                }
-                .padding(.vertical, 2)
-                HStack {
-                    Text("Move the pointer, or touch the banner, to end it. macOS turns the Touch Bar off after about 75 seconds without input, and that ends it too.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Try it now") { Live.shared.previewSaver() }
-                }
-            }
+            if SystemTouchBar.isAvailable { saverSection }
             Section("Permissions") {
                 HStack {
                     VStack(alignment: .leading) {
@@ -181,11 +176,27 @@ struct SettingsView: View {
             for: NSApplication.didBecomeActiveNotification)) { _ in hasAccessibility = AXIsProcessTrusted() }
     }
 
+    private var saverSection: some View {
+        Section("Touch Bar screen saver") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Show the name banner when the Mac is idle for")
+                TimeButtons(minutes: $prefs.saverMinutes, presets: [0.25, 0.5, 0.75, 1], range: 0.25...1, step: 0.25, never: true)
+            }
+            .padding(.vertical, 2)
+            HStack {
+                Text("Move the pointer, or touch the banner, to end it. macOS turns the Touch Bar off after about 75 seconds without input, and that ends it too.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Try it now") { Live.shared.previewSaver() }
+            }
+        }
+    }
+
     // MARK: Themes
 
     private var look: some View {
         VStack(spacing: 0) {
-            pinned { TouchBarPreview(page: .main) }
+            pinned { preview(.main) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     Text("Themes colour both islands. Match my Mac follows light and dark mode and your accent colour.")
@@ -216,6 +227,11 @@ struct SettingsView: View {
                 .padding(20)
             }
         }
+    }
+
+    /// The Touch Bar, or the screen island on a Mac that has none.
+    @ViewBuilder private func preview(_ page: TouchBarPreview.Page) -> some View {
+        if SystemTouchBar.isAvailable { TouchBarPreview(page: page) } else { ScreenIslandPreview() }
     }
 
     /// The preview stays in view above the settings it shows.
@@ -260,7 +276,7 @@ struct SettingsView: View {
     // MARK: Now playing
 
     private var music: some View {
-        previewed { TouchBarPreview(page: .only([.previous, .media, .next])) } form: {
+        previewed { preview(.only([.previous, .media, .next])) } form: {
             Section {
                 Toggle("Show album art", isOn: $prefs.showArt)
                 Toggle("Show moving bars while music plays", isOn: $prefs.showBars)
@@ -325,6 +341,7 @@ struct SettingsView: View {
                 Toggle("Show an island at the top of the screen", isOn: $prefs.screenIsland)
             }
             Section {
+                Toggle("Show the name banner when nothing is playing", isOn: $prefs.screenBanner)
                 Toggle("Open it when the pointer touches it", isOn: $prefs.screenHover)
                 Toggle("Keep a thin strip there when nothing is happening", isOn: $prefs.screenIdle)
                 Toggle("Show the title briefly when the track changes", isOn: $prefs.screenTrackPeek)

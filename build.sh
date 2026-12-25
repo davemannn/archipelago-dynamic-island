@@ -15,11 +15,22 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 echo "Compiling..."
-xcrun swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos13.0" \
-  $(ls *.swift | grep -v make-icon.swift) -o "$WORK/$NAME"
+# "bash build.sh" builds for this Mac. "bash build.sh universal" builds one app for both Intel Macs
+# and Apple silicon, which takes about three times as long.
+ARCHS="$(uname -m)"
+[ "${1:-}" = universal ] && ARCHS="x86_64 arm64"
+SOURCES=$(ls *.swift | grep -v make-icon.swift)
+SLICES=()
+HELPER_FLAGS=()
+for ARCH in $ARCHS; do
+  xcrun swiftc -O -swift-version 5 -target "$ARCH-apple-macos13.0" $SOURCES -o "$WORK/$NAME-$ARCH"
+  SLICES+=("$WORK/$NAME-$ARCH")
+  HELPER_FLAGS+=(-arch "$ARCH")
+done
+xcrun lipo -create "${SLICES[@]}" -output "$WORK/$NAME"
 
-xcrun clang -dynamiclib -fobjc-arc -O2 -mmacosx-version-min=13.0 -framework Foundation \
-  NowPlayingHelper.m -o "$WORK/NowPlayingHelper.dylib"
+xcrun clang -dynamiclib -fobjc-arc -O2 "${HELPER_FLAGS[@]}" -mmacosx-version-min=13.0 \
+  -framework Foundation NowPlayingHelper.m -o "$WORK/NowPlayingHelper.dylib"
 
 pkill -x "$NAME" 2>/dev/null || true
 # The app was called TouchIsland before. Remove that copy, but only if it really is this app.
@@ -42,8 +53,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>$NAME</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.7</string>
-  <key>CFBundleVersion</key><string>7</string>
+  <key>CFBundleShortVersionString</key><string>0.8</string>
+  <key>CFBundleVersion</key><string>8</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSAppleEventsUsageDescription</key>

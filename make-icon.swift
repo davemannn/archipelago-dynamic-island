@@ -13,37 +13,48 @@ func draw(pixels: Int) -> Data {
     let unit = CGFloat(pixels) / 1024        // everything below is on a 1024-point grid
     context.cgContext.scaleBy(x: unit, y: unit)
 
-    // Dark rounded square, with the margin macOS icons normally have.
+    func color(_ hex: Int, _ alpha: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255,
+                blue: CGFloat(hex & 255) / 255, alpha: alpha)
+    }
+    func pill(_ middle: NSPoint, _ width: CGFloat, _ height: CGFloat) -> NSBezierPath {
+        NSBezierPath(roundedRect: NSRect(x: middle.x - width / 2, y: middle.y - height / 2, width: width, height: height),
+                     xRadius: height / 2, yRadius: height / 2)
+    }
+
+    // Deep water, with the margin macOS icons normally have.
     let square = NSBezierPath(roundedRect: NSRect(x: 100, y: 100, width: 824, height: 824),
                               xRadius: 185, yRadius: 185)
-    NSGradient(starting: NSColor(srgbRed: 0.17, green: 0.18, blue: 0.23, alpha: 1),
-               ending: NSColor(srgbRed: 0.04, green: 0.04, blue: 0.07, alpha: 1))!
-        .draw(in: square, angle: -90)
-
-    // Glowing pill. Shadow sizes ignore the scale, so they are multiplied by hand.
-    let island = NSBezierPath(roundedRect: NSRect(x: 232, y: 412, width: 560, height: 200),
-                              xRadius: 100, yRadius: 100)
-    let glow = NSColor(srgbRed: 0.25, green: 0.85, blue: 0.80, alpha: 1)
+    NSGradient(starting: color(0x1457C8), ending: color(0x050F38))!.draw(in: square, angle: -90)
     square.addClip()
-    for radius in [170, 70] as [CGFloat] {
+
+    // An archipelago from above: three islands, and the water getting shallower towards them.
+    let islands = [(NSPoint(x: 604, y: 694), 316.0, 124.0), (NSPoint(x: 432, y: 508), 432.0, 156.0),
+                   (NSPoint(x: 650, y: 322), 260.0, 108.0)]
+    for step in stride(from: 4, through: 1, by: -1) {
+        let reach = CGFloat(step) * 40
+        let shallows = NSBezierPath()
+        for (middle, width, height) in islands { shallows.append(pill(middle, width + reach * 2, height + reach * 2)) }
+        color(0x2FD0F5, 0.15).setFill()
+        shallows.fill()
+    }
+    for (middle, width, height) in islands {
+        let island = pill(middle, width, height)
         NSGraphicsContext.saveGraphicsState()
-        let shadow = NSShadow()
-        shadow.shadowColor = glow
-        shadow.shadowBlurRadius = radius * unit
+        let shadow = NSShadow()          // its size ignores the scale, so multiply by hand
+        shadow.shadowColor = color(0x021033, 0.55)
+        shadow.shadowBlurRadius = 36 * unit
+        shadow.shadowOffset = NSSize(width: 0, height: -10 * unit)
         shadow.set()
-        glow.setFill()
+        NSColor.white.setFill()
         island.fill()
         NSGraphicsContext.restoreGraphicsState()
+        NSGradient(starting: .white, ending: color(0xD3F0FF))!.draw(in: island, angle: -90)
     }
-    NSColor(srgbRed: 0.02, green: 0.03, blue: 0.05, alpha: 1).setFill()
-    island.fill()
-    glow.setStroke()
-    island.lineWidth = 22
-    island.stroke()
 
-    // A small light at one end, like something live on the island.
-    glow.setFill()
-    NSBezierPath(ovalIn: NSRect(x: 296, y: 476, width: 72, height: 72)).fill()
+    // Something is live on the biggest one.
+    color(0xFF5A4F).setFill()
+    NSBezierPath(ovalIn: NSRect(x: 262, y: 470, width: 76, height: 76)).fill()
 
     NSGraphicsContext.restoreGraphicsState()
     return rep.representation(using: .png, properties: [:])!

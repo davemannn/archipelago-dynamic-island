@@ -225,6 +225,8 @@ final class Prefs: ObservableObject {
     // Screen island
     @Published var screenIsland = load("screenIsland", true) { didSet { save("screenIsland", screenIsland) } }
     @Published var screenIdle = load("screenIdle", true) { didSet { save("screenIdle", screenIdle) } }
+    /// The name banner while nothing plays. Off shows the time and date instead.
+    @Published var screenBanner = load("screenBanner", true) { didSet { save("screenBanner", screenBanner) } }
     @Published var screenHover = load("screenHover", true) { didSet { save("screenHover", screenHover) } }
     @Published var screenGlow = load("screenGlow", true) { didSet { save("screenGlow", screenGlow) } }
     @Published var screenTrackPeek = load("screenTrackPeek", true) { didSet { save("screenTrackPeek", screenTrackPeek) } }

@@ -32,7 +32,32 @@ final class IslandModel: ObservableObject {
     @Published var isOfferingDrop = false    // a file is being dragged somewhere
     @Published var isSettled = false         // open, and done moving
     @Published var isDropTarget = false      // and it is over the island now
-    static let openSize = CGSize(width: 500, height: 166)
+    @Published var notch: CGSize?            // of the screen it is on, if that has one
+    static let content = CGSize(width: 500, height: 166)
+
+    /// Below a notch, everything moves down so the camera hides nothing.
+    var topInset: CGFloat { notch.map { $0.height - 6 } ?? 0 }
+    var openSize: CGSize {
+        CGSize(width: max(Self.content.width, (notch?.width ?? 0) + 160), height: Self.content.height + topInset)
+    }
+
+    /// The size while closed.
+    var restingSize: CGSize {
+        let live = Live.shared, isPlaying = NowPlaying.shared.player != nil, hasTimer = live.focusEnd != nil
+        if let notch {
+            // Messages go under the notch. Small things sit on both sides of it.
+            if isOfferingDrop { return CGSize(width: max(260, notch.width + 60), height: notch.height + 34) }
+            if live.notice != nil { return CGSize(width: max(320, notch.width + 100), height: notch.height + 28) }
+            let side: CGFloat = hasTimer ? (isPlaying && Prefs.shared.showBars ? 92 : 68) : isPlaying ? 42 : 0
+            return CGSize(width: notch.width + side * 2, height: notch.height)
+        }
+        if isOfferingDrop { return CGSize(width: 260, height: 34) }
+        let height = ScreenIsland.menuBarHeight
+        if live.notice != nil { return CGSize(width: 300, height: height) }
+        if isPlaying || hasTimer { return CGSize(width: hasTimer ? 220 : 190, height: height) }
+        return CGSize(width: 90, height: 5)
+    }
+
     static let opening = Animation.spring(response: 0.28, dampingFraction: 0.84)
     static let closing = Animation.spring(response: 0.22, dampingFraction: 1)
     private var settle: DispatchWorkItem?
@@ -109,6 +134,7 @@ final class ScreenIsland {
     private var panel: Panel?
     private var hoverCheck: DispatchWorkItem?
     private var shrink: DispatchWorkItem?
+    private var shrinkTarget = CGSize.zero
     private var noticeEnd: DispatchWorkItem?
     private var openCheck: Timer?
 
@@ -126,6 +152,8 @@ final class ScreenIsland {
             panel?.orderOut(nil)
             return
         }
+        let notch = Self.notch(of: Self.screen)
+        if model.notch != notch { model.notch = notch }
         let panel = self.panel ?? makePanel()
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         if prefs.screenFullScreen { panel.collectionBehavior.insert(.fullScreenAuxiliary) }
@@ -163,9 +191,9 @@ final class ScreenIsland {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
         }
         // Make room first, then animate inside it.
-        if open { place(IslandModel.openSize) }
+        if open { place(model.openSize) }
         // Reading the calendar and the player is slow, so it waits for the movement to finish.
-        model.animate(open: open, size: open ? IslandModel.openSize : resting) { Live.shared.willOpen() }
+        model.animate(open: open, size: open ? model.openSize : model.restingSize) { Live.shared.willOpen() }
         update()
     }
 
@@ -203,41 +231,52 @@ final class ScreenIsland {
 
     // MARK: Size
 
+    /// The one with the menu bar. That's the built-in display, or whichever one is set as main.
     private static var screen: NSScreen? { NSScreen.screens.first }
 
-    /// The size while closed. A dragged file asks for more room, see `resize`.
-    static var restingSize: CGSize {
-        let menuBar = max(24, (screen.map { $0.frame.maxY - $0.visibleFrame.maxY }) ?? 24)
-        let height = min(menuBar, 38)
-        if Live.shared.notice != nil { return CGSize(width: 300, height: height) }
-        if NowPlaying.shared.player != nil || Live.shared.focusEnd != nil {
-            return CGSize(width: Live.shared.focusEnd == nil ? 190 : 220, height: height)
-        }
-        return CGSize(width: 90, height: 5)
+    static var menuBarHeight: CGFloat {
+        min(38, max(24, (screen.map { $0.frame.maxY - $0.visibleFrame.maxY }) ?? 24))
     }
 
-    private var resting: CGSize { model.isOfferingDrop ? CGSize(width: 260, height: 34) : Self.restingSize }
+    /// The notch's size, measured from the free space macOS reports on either side of it.
+    static func notch(of screen: NSScreen?) -> CGSize? {
+        guard let screen, screen.safeAreaInsets.top > 0,
+              let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea else { return nil }
+        let width = screen.frame.width - left.width - right.width
+        return width > 0 ? CGSize(width: width, height: screen.safeAreaInsets.top) : nil
+    }
 
     private func resize() {
-        let target = model.isOpen ? IslandModel.openSize : resting
-        guard model.size != target || panel?.frame.size != target else { return }
+        let target = model.isOpen ? model.openSize : model.restingSize
+        // The frame differs too when the screen itself changed.
+        guard model.size != target || panel?.frame != frame(for: target) else { return }
         // The window only stays larger than the island while it animates, so it never
         // blocks clicks on the menu bar.
         let now = panel?.frame.size ?? .zero
         place(CGSize(width: max(target.width, model.size.width, now.width),
                      height: max(target.height, model.size.height, now.height)))
         if model.size != target { withAnimation(IslandModel.opening) { model.size = target } }
+        // Already on its way there. Starting over would keep the window large for longer.
+        if shrink != nil && shrinkTarget == target { return }
         shrink?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.place(target) }
+        shrinkTarget = target
+        let work = DispatchWorkItem { [weak self] in
+            self?.shrink = nil
+            self?.place(target)
+        }
         shrink = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
     }
 
     private func place(_ size: CGSize) {
-        guard let screen = Self.screen, let panel else { return }
-        let frame = NSRect(x: (screen.frame.midX - size.width / 2).rounded(),
-                           y: screen.frame.maxY - size.height, width: size.width, height: size.height)
+        guard let panel, let frame = frame(for: size) else { return }
         if panel.frame != frame { panel.setFrame(frame, display: true) }
+    }
+
+    private func frame(for size: CGSize) -> NSRect? {
+        guard let screen = Self.screen else { return nil }
+        return NSRect(x: (screen.frame.midX - size.width / 2).rounded(),
+                      y: screen.frame.maxY - size.height, width: size.width, height: size.height)
     }
 
     // MARK: Pointer
@@ -333,19 +372,23 @@ struct IslandView: View {
     static let bannerHeight: CGFloat = 92
     let tap: () -> Void
 
+    private var look: Theme { model.notch == nil ? themes.current : themes.current.besideNotch }
+    private var ink: Color { Color(nsColor: look.ink) }
+
     private var tint: Color {
-        prefs.tintFromArt ? music.tint.map { Color(nsColor: $0) } ?? .ink : .ink
+        prefs.tintFromArt ? music.tint.map { Color(nsColor: $0) } ?? ink : ink
     }
 
     var body: some View {
         ZStack(alignment: .top) {
-            LinearGradient(colors: [Color(nsColor: themes.current.top), Color(nsColor: themes.current.bottom)],
+            LinearGradient(colors: [Color(nsColor: look.top), Color(nsColor: look.bottom)],
                            startPoint: .top, endPoint: .bottom)
             if model.isOpen {
                 Group { if model.showsShelf && prefs.shelf { shelfPage } else { open } }
+                    .padding(.top, model.topInset)
                     .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
             } else {
-                resting.transition(.opacity)
+                resting.padding(.top, isBelowNotch ? model.notch?.height ?? 0 : 0).transition(.opacity)
             }
         }
         .frame(width: model.size.width, height: model.size.height)
@@ -359,19 +402,21 @@ struct IslandView: View {
 
     // MARK: Resting
 
+    private var isBelowNotch: Bool { model.isOfferingDrop || live.notice != nil }
+
     @ViewBuilder private var resting: some View {
         if model.isOfferingDrop {
             Label("Drop files here", systemImage: "tray.and.arrow.down.fill")
-                .font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.ink)
+                .font(.system(size: 13, weight: .semibold)).foregroundStyle(ink)
                 .frame(maxHeight: .infinity)
         } else if let notice = live.notice {
             HStack(spacing: 8) {
-                Image(systemName: notice.symbol).foregroundStyle(notice.color ?? .ink)
+                Image(systemName: notice.symbol).foregroundStyle(notice.color ?? ink)
                 Spacer(minLength: 4)
                 Text(notice.text).lineLimit(1)
             }
             .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(Color.ink)
+            .foregroundStyle(ink)
             .padding(.horizontal, 18)
             .frame(maxHeight: .infinity)
         } else if music.player != nil || live.focusEnd != nil {
@@ -385,7 +430,7 @@ struct IslandView: View {
                 if let end = live.focusEnd {
                     Text(timerInterval: Date()...max(end, Date()), countsDown: true)
                         .font(.system(size: 12, weight: .medium)).monospacedDigit()
-                        .foregroundStyle(Color.ink)
+                        .foregroundStyle(ink)
                         .multilineTextAlignment(.trailing)
                         .frame(width: 44, alignment: .trailing)
                 }
@@ -407,13 +452,34 @@ struct IslandView: View {
     /// Nothing is playing, so the name gets the whole wall. Tap it for another style.
     private var idle: some View {
         VStack(spacing: 10) {
-            Banner(isMoving: model.isSettled).frame(height: Self.bannerHeight)
+            if prefs.screenBanner {
+                Banner(isMoving: model.isSettled).frame(height: Self.bannerHeight).transition(.opacity)
+            } else {
+                clock.frame(height: Self.bannerHeight).transition(.opacity)
+            }
             tools
         }
         .padding(.horizontal, 28)
         .padding(.top, 14)
         .padding(.bottom, 10)
-        .frame(width: IslandModel.openSize.width, height: IslandModel.openSize.height)
+        .frame(width: IslandModel.content.width, height: IslandModel.content.height)
+    }
+
+    /// Instead of the banner, for those who turned it off.
+    private var clock: some View {
+        TimelineView(.everyMinute) { context in
+            HStack(alignment: .center) {
+                Text(context.date, format: .dateTime.hour().minute())
+                    .font(.system(size: 50, weight: .semibold, design: .rounded)).monospacedDigit()
+                Spacer()
+                VStack(alignment: .trailing, spacing: 3) {
+                    Text(context.date, format: .dateTime.weekday(.wide)).font(.system(size: 17, weight: .semibold))
+                    Text(context.date, format: .dateTime.day().month(.wide)).font(.system(size: 14)).opacity(0.65)
+                }
+            }
+            .foregroundStyle(ink)
+            .frame(maxHeight: .infinity)
+        }
     }
 
     private var player: some View {
@@ -430,9 +496,9 @@ struct IslandView: View {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(music.title)
-                            .font(.system(size: 14, weight: .semibold)).foregroundStyle(Color.ink)
+                            .font(.system(size: 14, weight: .semibold)).foregroundStyle(ink)
                         Text(music.artist)
-                            .font(.system(size: 12)).foregroundStyle(Color.ink.opacity(0.6))
+                            .font(.system(size: 12)).foregroundStyle(ink.opacity(0.6))
                     }
                     .lineLimit(1)
                     .id(music.title)
@@ -443,7 +509,7 @@ struct IslandView: View {
                         Bars(isMoving: true, color: NSColor(tint)).frame(width: 18, height: 16)
                     }
                 }
-                if music.duration > 0 { Progress(music: music, tint: tint) }
+                if music.duration > 0 { Progress(music: music, tint: tint, ink: ink) }
                 HStack(spacing: 26) {
                     control("backward.fill", "Previous track", 14) { music.previous() }
                     control(music.isPlaying ? "pause.fill" : "play.fill",
@@ -457,7 +523,7 @@ struct IslandView: View {
         .padding(.horizontal, 30)
         .padding(.top, 12)
         .padding(.bottom, 12)
-        .frame(width: IslandModel.openSize.width, height: IslandModel.openSize.height)
+        .frame(width: IslandModel.content.width, height: IslandModel.content.height)
     }
 
     // MARK: Shelf
@@ -465,7 +531,7 @@ struct IslandView: View {
     private var shelfPage: some View {
         VStack(spacing: 10) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) { ForEach(shelf.items) { ShelfTile(item: $0) } }
+                HStack(spacing: 12) { ForEach(shelf.items) { ShelfTile(item: $0, ink: ink) } }
                     .padding(.horizontal, 2)
                     .frame(minWidth: 430, alignment: .leading)
             }
@@ -473,22 +539,22 @@ struct IslandView: View {
             .overlay {
                 if shelf.items.isEmpty || model.isDropTarget {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.ink.opacity(model.isDropTarget ? 0.9 : 0.3),
+                        .strokeBorder(ink.opacity(model.isDropTarget ? 0.9 : 0.3),
                                       style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
                     if shelf.items.isEmpty {
                         Label("Drop files here", systemImage: "tray.and.arrow.down")
-                            .font(.system(size: 13, weight: .medium)).foregroundStyle(Color.ink.opacity(0.7))
+                            .font(.system(size: 13, weight: .medium)).foregroundStyle(ink.opacity(0.7))
                     }
                 }
             }
             HStack(spacing: 14) {
                 control("chevron.left", "Back to the player", 13) { model.showsShelf = false }
                 Text(shelf.items.count == 1 ? "1 file" : "\(shelf.items.count) files")
-                    .font(.system(size: 11, weight: .medium)).foregroundStyle(Color.ink.opacity(0.6))
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(ink.opacity(0.6))
                 Spacer()
                 if !shelf.items.isEmpty {
                     Button("Clear") { shelf.clear() }
-                        .font(.system(size: 12)).foregroundStyle(Color.ink.opacity(0.7))
+                        .font(.system(size: 12)).foregroundStyle(ink.opacity(0.7))
                     Button { shelf.airDrop() } label: {
                         Label("AirDrop", systemImage: "dot.radiowaves.left.and.right")
                             .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
@@ -502,7 +568,7 @@ struct IslandView: View {
         .padding(.horizontal, 32)
         .padding(.top, 14)
         .padding(.bottom, 12)
-        .frame(width: IslandModel.openSize.width, height: IslandModel.openSize.height)
+        .frame(width: IslandModel.content.width, height: IslandModel.content.height)
     }
 
     private var tools: some View {
@@ -510,7 +576,7 @@ struct IslandView: View {
             if let battery = live.battery {
                 Label("\(battery.percent)%", systemImage: battery.isPluggedIn ? "bolt.fill" : "battery.75")
                     .foregroundStyle(battery.isPluggedIn ? .green
-                        : battery.percent <= lowBatteryPercent ? .red : Color.ink.opacity(0.7))
+                        : battery.percent <= lowBatteryPercent ? .red : ink.opacity(0.7))
             }
             StatsLabel()
             if let event = live.nextEvent {
@@ -531,7 +597,7 @@ struct IslandView: View {
         }
         .buttonStyle(.plain)
         .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(Color.ink.opacity(0.7))
+        .foregroundStyle(ink.opacity(0.7))
     }
 
     private func control(_ symbol: String, _ label: String, _ size: CGFloat, isOn: Bool = false,
@@ -540,7 +606,7 @@ struct IslandView: View {
             Image(systemName: symbol).font(.system(size: size, weight: .medium))
                 .id(symbol).transition(.scale(scale: 0.5).combined(with: .opacity))
                 .animation(.spring(response: 0.3, dampingFraction: 0.6), value: symbol)
-                .foregroundStyle(isOn ? Color.themeAccent : .ink)
+                .foregroundStyle(isOn ? Color.themeAccent : ink)
                 .frame(minWidth: 24, minHeight: 22).contentShape(Rectangle())
         }
         .buttonStyle(PressStyle())
@@ -553,10 +619,10 @@ struct IslandView: View {
             if let art = music.art {
                 Image(nsImage: art).resizable().transition(.opacity)
             } else {
-                LinearGradient(colors: [Color.ink.opacity(0.22), Color.ink.opacity(0.10)],
+                LinearGradient(colors: [ink.opacity(0.22), ink.opacity(0.10)],
                                startPoint: .top, endPoint: .bottom)
                 Image(systemName: "music.note").font(.system(size: side * 0.42))
-                    .foregroundStyle(Color.ink.opacity(0.6))
+                    .foregroundStyle(ink.opacity(0.6))
             }
         }
         .frame(width: side, height: side)
@@ -570,6 +636,7 @@ struct IslandView: View {
 /// Drag it out to use the file, click to open it, or hover for the remove button.
 private struct ShelfTile: View {
     let item: Shelf.Item
+    let ink: Color
     @State private var isHovered = false
 
     var body: some View {
@@ -578,11 +645,11 @@ private struct ShelfTile: View {
                 .frame(width: 56, height: 56)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             Text(item.name).font(.system(size: 10)).lineLimit(1).truncationMode(.middle)
-                .foregroundStyle(Color.ink.opacity(0.8))
+                .foregroundStyle(ink.opacity(0.8))
         }
         .frame(width: 78, height: 90)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-            .fill(Color.ink.opacity(isHovered ? 0.12 : 0)))
+            .fill(ink.opacity(isHovered ? 0.12 : 0)))
         .contentShape(Rectangle())
         .onTapGesture { NSWorkspace.shared.open(item.url) }
         .onDrag { NSItemProvider(object: item.url as NSURL) }
@@ -629,6 +696,7 @@ private struct StatsLabel: View {
 private struct Progress: View {
     @ObservedObject var music: NowPlaying
     let tint: Color
+    let ink: Color
     @State private var dragged: Double?
 
     var body: some View {
@@ -638,7 +706,7 @@ private struct Progress: View {
                 Text(time(position))
                 GeometryReader { area in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.ink.opacity(0.18))
+                        Capsule().fill(ink.opacity(0.18))
                         Capsule().fill(tint)
                             .frame(width: area.size.width * min(1, position / max(1, music.duration)))
                     }
@@ -656,7 +724,7 @@ private struct Progress: View {
                 Text("-" + time(music.duration - position))
             }
             .font(.system(size: 10)).monospacedDigit()
-            .foregroundStyle(Color.ink.opacity(0.55))
+            .foregroundStyle(ink.opacity(0.55))
         }
     }
 

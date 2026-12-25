@@ -30,6 +30,14 @@ struct Theme: Identifiable {
                      accent: .controlAccentColor, button: nil)
     }
 
+    /// For a screen with a notch: black at the top, so the island and the notch look like one shape.
+    var besideNotch: Theme {
+        let color = top.usingColorSpace(.sRGB) ?? top
+        let isLight = 0.299 * color.redComponent + 0.587 * color.greenComponent + 0.114 * color.blueComponent > 0.5
+        return Theme(id: id, name: name, top: .black, bottom: isLight ? Self.rgb(0x0A0A0C) : bottom,
+                     ink: isLight ? .white : ink, accent: accent, button: button)
+    }
+
     static let premade = [
         Theme(id: "midnight", name: "Midnight", top: rgb(0x000000), bottom: rgb(0x000000), ink: .white,
               accent: rgb(0x5E5CE6), button: nil),
@@ -75,7 +83,6 @@ final class Themes: ObservableObject {
 }
 
 extension Color {
-    @MainActor static var ink: Color { Color(nsColor: Themes.shared.current.ink) }
     @MainActor static var themeAccent: Color { Color(nsColor: Themes.shared.current.accent) }
 }
 
