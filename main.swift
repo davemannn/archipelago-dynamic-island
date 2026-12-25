@@ -209,6 +209,10 @@ enum Icons {
     static let awakeOn = Icon("cup.and.saucer.fill", fallback: "", label: "Stop keeping the Mac awake")
     static let calendar = Icon("calendar", fallback: "", label: "Next event")
 
+    static let banner = Icon("paintbrush.pointed.fill", fallback: "Banner", label: "Name banner")
+    static let shelf = Icon("tray", fallback: "Shelf", label: "File shelf")
+    static let shelfFull = Icon("tray.full", fallback: "Shelf", label: "File shelf")
+    static let airDrop = Icon("dot.radiowaves.left.and.right", fallback: "", label: "Send with AirDrop")
     static let apps = Icon("square.grid.2x2", fallback: "Dock", label: "Dock")
     static let brightness = Icon("sun.max", fallback: "☼", label: "Brightness")
     static let volume = Icon("speaker.wave.2.fill", fallback: "Vol", label: "Volume")
@@ -248,6 +252,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         static let dockPage = NSTouchBarItem.Identifier("local.touchisland.dockpage")
         static let brightness = NSTouchBarItem.Identifier("local.touchisland.brightness")
         static let volume = NSTouchBarItem.Identifier("local.touchisland.volume")
+        static let banner = NSTouchBarItem.Identifier("local.touchisland.bannerpage")
+        static let shelf = NSTouchBarItem.Identifier("local.touchisland.shelfpage")
+        static let airDrop = NSTouchBarItem.Identifier("local.touchisland.airdrop")
         static let mute = NSTouchBarItem.Identifier("local.touchisland.mute")
 
         static func widget(_ widget: Widget) -> NSTouchBarItem.Identifier {
@@ -271,6 +278,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
     private let awakeButton = NSButton(title: "", target: nil, action: nil)
     private let calendarButton = NSButton(title: "", target: nil, action: nil)
     private let weatherButton = NSButton(title: "", target: nil, action: nil)
+    private let shelfButton = NSButton(title: "", target: nil, action: nil)
+    private let dragWatcher = DragWatcher()
     private let mediaView = MediaView()
     private weak var dockView: DockView?
     private weak var statusView: StatusView?
@@ -297,6 +306,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         wire(awakeButton, #selector(toggleAwake))
         wire(calendarButton, #selector(calendarTapped))
         wire(weatherButton, #selector(openWeather))
+        wire(shelfButton, #selector(openShelf))
         calendarButton.lineBreakMode = .byTruncatingTail
         calendarButton.widthAnchor.constraint(lessThanOrEqualToConstant: 280).isActive = true
         trayButton.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
@@ -329,6 +339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         updateAwakeLabel()
         updateCalendarLabel()
         updateWeatherLabel()
+        updateShelfLabel()
         watchPower()
         refresh()
         if Prefs.shared.openAtStart { openIsland() }
@@ -351,6 +362,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         if let button = statusItem.button { Icons.idle.show(on: button) }
         let menu = NSMenu()
         menu.addItem(withTitle: "Open island", action: #selector(openIsland), keyEquivalent: "")
+            .target = self
+        menu.addItem(withTitle: "Show name banner", action: #selector(openBanner), keyEquivalent: "")
             .target = self
         menu.addItem(withTitle: "Clear clipboard history", action: #selector(clearClips),
                      keyEquivalent: "").target = self
@@ -376,6 +389,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             self?.updateCalendarLabel()
             NowPlaying.shared.readCurrentDetails()   // corrects the position after seeking elsewhere
         }
+        Shelf.shared.onChange = { [weak self] in self?.shelfChanged() }
+        dragWatcher.changed = { [weak self] in self?.screenIsland.offerDrop($0) }
+        dragWatcher.set(Prefs.shared.screenIsland && Prefs.shared.shelf)
         screenIsland.update()
     }
 
@@ -391,6 +407,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         updateBatteryLabel()
         updateWeatherLabel()
         screenIsland.update()
+        dragWatcher.set(Prefs.shared.screenIsland && Prefs.shared.shelf)
+        // The banner follows its own settings, so leave it running.
+        if pageBar?.isVisible == true, pageItems == [ID.banner] { return }
         // Swap in a rebuilt bar, and keep the island open if it was.
         let wasOpen = mainBar.isVisible || pageBar?.isVisible == true
         if wasOpen {
@@ -434,6 +453,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
             item.view = makeClipList()
         case ID.dockPage:
             item.view = makeDock(maxWidth: nil)
+        case ID.banner:
+            let banner = BannerView()
+            banner.widthAnchor.constraint(equalToConstant: 940).isActive = true
+            banner.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            item.view = banner
+        case ID.shelf:
+            item.view = makeShelfList()
+        case ID.airDrop:
+            let button = NSButton(title: "", target: self, action: #selector(airDropAll))
+            Icons.airDrop.show(on: button, text: "AirDrop")
+            button.bezelColor = .systemBlue
+            item.view = button
         case ID.brightness:
             item.view = makeSlider(.brightness)
         case ID.volume:
@@ -460,6 +491,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         case .clips: return iconButton(Icons.clips, #selector(openClips))
         case .apps: return iconButton(Icons.apps, #selector(openDock))
         case .dock: return makeDock(maxWidth: Widget.dock.width)
+        case .banner: return iconButton(Icons.banner, #selector(openBanner))
+        case .shelf: return shelfButton
         case .battery: return batteryButton
         case .awake: return awakeButton
         case .calendar: return calendarButton
@@ -554,19 +587,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate {
         }
     }
 
-    private func openPage(_ items: [NSTouchBarItem.Identifier]) {
+    private func openPage(_ items: [NSTouchBarItem.Identifier], fullWidth: Bool = false) {
+        pageItems = items
         let bar = NSTouchBar()
         bar.delegate = self
         bar.defaultItemIdentifiers = [ID.back] + items
         SystemTouchBar.dismiss(pageBar ?? mainBar)
         pageBar = bar
         pageVisibility = watchVisibility(of: bar)
-        SystemTouchBar.present(bar, fullWidth: Prefs.shared.fullWidth)
+        SystemTouchBar.present(bar, fullWidth: fullWidth || Prefs.shared.fullWidth)
     }
 
     @objc private func closePage() { openIsland() }
     @objc private func openClips() { openPage([ID.clipList]) }
     @objc private func openDock() { openPage([ID.dockPage]) }
+    @objc private func openBanner() { openPage([ID.banner], fullWidth: true) }
+
+    // MARK: Shelf
+
+    @objc private func openShelf() {
+        openPage(Shelf.shared.items.isEmpty ? [ID.shelf] : [ID.airDrop, ID.shelf])
+    }
+
+    @objc private func airDropAll() { Shelf.shared.airDrop() }
+
+    private func updateShelfLabel() {
+        let count = Shelf.shared.items.count
+        (count == 0 ? Icons.shelf : Icons.shelfFull).show(on: shelfButton, text: "\(count)")
+    }
+
+    private func shelfChanged() {
+        updateShelfLabel()
+        screenIsland.update()
+        if pageBar?.isVisible == true, pageItems.contains(ID.shelf) { openShelf() }
+    }
+
+    private func makeShelfList() -> NSView {
+        let items = Shelf.shared.items
+        if items.isEmpty {
+            return NSTextField(labelWithString: "Drag files to the top of the screen to park them here")
+        }
+        return scrolling(items.enumerated().map { index, item in
+            let name = item.name.count > 20 ? String(item.name.prefix(19)) + "…" : item.name
+            let button = NSButton(title: name, target: self, action: #selector(airDropOne(_:)))
+            let picture = item.picture.copy() as? NSImage
+            let scale = 22 / max(1, item.picture.size.width, item.picture.size.height)
+            picture?.size = NSSize(width: item.picture.size.width * scale, height: item.picture.size.height * scale)
+            button.image = picture
+            button.imagePosition = .imageLeading
+            button.imageHugsTitle = true
+            button.tag = index
+            button.setAccessibilityLabel("Send \(item.name) with AirDrop")
+            return button
+        })
+    }
+
+    @objc private func airDropOne(_ sender: NSButton) {
+        guard Shelf.shared.items.indices.contains(sender.tag) else { return }
+        Shelf.shared.airDrop(Shelf.shared.items[sender.tag].url)
+    }
 
     @objc private func openMore() {
         updateCalendarLabel()

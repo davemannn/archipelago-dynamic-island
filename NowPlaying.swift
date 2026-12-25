@@ -1,11 +1,12 @@
-// What Music or Spotify is playing. Driven by the players' own notifications, so nothing polls.
+// What any app is playing, including a browser. The helper reports changes, so nothing polls.
+// If the helper can't run, this falls back to asking Music and Spotify directly.
 import AppKit
 
 @MainActor
 final class NowPlaying: NSObject, ObservableObject {
     static let shared = NowPlaying()
 
-    @Published private(set) var player: String?          // "Music" or "Spotify"
+    @Published private(set) var player: String?          // a bundle ID, or "Music" or "Spotify" in the fallback
     @Published private(set) var isPlaying = false
     @Published private(set) var title = ""
     @Published private(set) var artist = ""
@@ -20,6 +21,11 @@ final class NowPlaying: NSObject, ObservableObject {
     private static let bundleIDs = ["Music": "com.apple.Music", "Spotify": "com.spotify.client"]
     private var trackKey = ""
 
+    private var helper: Process?
+    private var helperInput: FileHandle?
+    private var helperStarts = 0
+    private var usesHelper = false
+
     var line: String { artist.isEmpty ? title : "\(title) · \(artist)" }
 
     func position(at date: Date) -> Double {
@@ -28,6 +34,99 @@ final class NowPlaying: NSObject, ObservableObject {
     }
 
     func start() {
+        signal(SIGPIPE, SIG_IGN)             // a helper that quit must not take the app with it
+        if !startHelper() { startFallback() }
+    }
+
+    // MARK: Helper
+
+    private func startHelper() -> Bool {
+        guard let library = Bundle.main.privateFrameworksURL?
+                .appendingPathComponent("NowPlayingHelper.dylib"),
+              FileManager.default.fileExists(atPath: library.path) else { return false }
+        let process = Process(), input = Pipe(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        process.arguments = ["-e", """
+            require DynaLoader;
+            my $l = DynaLoader::dl_load_file($ARGV[0], 0) or die DynaLoader::dl_error();
+            my $s = DynaLoader::dl_find_symbol($l, "touchisland_run") or die;
+            DynaLoader::dl_install_xsub("main::run", $s);
+            run();
+            """, library.path]
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        let lines = LineReader { [weak self] line in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.helperSaid(line) } }
+        }
+        output.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            if data.isEmpty { handle.readabilityHandler = nil } else { lines.add(data) }
+        }
+        process.terminationHandler = { [weak self] _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.helperStopped() } }
+        }
+        helperStarts += 1
+        guard (try? process.run()) != nil else { return false }
+        helper = process
+        helperInput = input.fileHandleForWriting
+        usesHelper = true
+        return true
+    }
+
+    private func helperStopped() {
+        helper = nil
+        helperInput = nil
+        usesHelper = false
+        clear()
+        if helperStarts < 4 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                MainActor.assumeIsolated { if self?.startHelper() == false { self?.startFallback() } }
+            }
+        } else {
+            NSLog("TouchIsland: the now playing helper keeps stopping, using Music and Spotify only")
+            startFallback()
+        }
+    }
+
+    private func helperSaid(_ line: Data) {
+        guard usesHelper,
+              let info = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return }
+        let name = info["title"] as? String ?? ""
+        let app = info["app"] as? String ?? ""
+        guard !name.isEmpty, !app.isEmpty else {
+            if player != nil { clear() }
+            return
+        }
+        player = app
+        isPlaying = info["playing"] as? Bool ?? false
+        setTrack(title: name, artist: info["artist"] as? String ?? "")
+        duration = info["duration"] as? Double ?? 0
+        position = info["elapsed"] as? Double ?? 0
+        positionDate = (info["time"] as? Double).map(Date.init(timeIntervalSince1970:)) ?? Date()
+        if let text = info["art"] as? String, let data = Data(base64Encoded: text) {
+            setArt(NSImage(data: data))
+        }
+        onChange?(false)
+    }
+
+    /// Splits what the helper writes into lines.
+    private final class LineReader: @unchecked Sendable {     // used from one queue only
+        private var rest = Data()
+        private let found: (Data) -> Void
+        init(_ found: @escaping (Data) -> Void) { self.found = found }
+        func add(_ data: Data) {
+            rest.append(data)
+            while let end = rest.firstIndex(of: 10) {
+                found(Data(rest[rest.startIndex..<end]))
+                rest = Data(rest[rest.index(after: end)...])
+            }
+        }
+    }
+
+    // MARK: Fallback
+
+    private func startFallback() {
         let center = DistributedNotificationCenter.default()
         center.addObserver(self, selector: #selector(musicChanged(_:)),
                            name: Notification.Name("com.apple.Music.playerInfo"), object: nil)
@@ -96,7 +195,7 @@ final class NowPlaying: NSObject, ObservableObject {
     // MARK: Asking the player
 
     @objc func readCurrentDetails() {
-        if let player { readDetails(from: player) }
+        if !usesHelper, let player { readDetails(from: player) }
     }
 
     private func readDetails(from app: String) {
@@ -145,20 +244,20 @@ final class NowPlaying: NSObject, ObservableObject {
 
     // MARK: Controls
 
-    func playPause() { tell("playpause") }
-    func next() { tell("next track") }
-    func previous() { tell("previous track") }
+    func playPause() { tell("playpause", "toggle") }
+    func next() { tell("next track", "next") }
+    func previous() { tell("previous track", "previous") }
 
     func seek(to seconds: Double) {
-        tell("set player position to \(Int(seconds))")
+        tell("set player position to \(Int(seconds))", "seek \(Int(seconds))")
         position = seconds
         positionDate = Date()
         objectWillChange.send()
     }
 
     func openPlayer() {
-        guard let player, let id = Self.bundleIDs[player],
-              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return }
+        guard let player,
+              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.bundleIDs[player] ?? player) else { return }
         NSWorkspace.shared.openApplication(at: url, configuration: .init(), completionHandler: nil)
     }
 
@@ -167,7 +266,11 @@ final class NowPlaying: NSObject, ObservableObject {
             withBundleIdentifier: Self.bundleIDs[app] ?? "").isEmpty
     }
 
-    private func tell(_ command: String) {
+    private func tell(_ command: String, _ helperCommand: String) {
+        if usesHelper {
+            try? helperInput?.write(contentsOf: Data((helperCommand + "\n").utf8))
+            return
+        }
         guard let player, isRunning(player) else { return }
         _ = run("tell application \"\(player)\" to \(command)")
     }

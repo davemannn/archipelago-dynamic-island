@@ -38,13 +38,14 @@ enum LoginItem {
 }
 
 enum SettingsTab: String, CaseIterable {
-    case general = "General", layout = "Touch Bar", music = "Now Playing"
+    case general = "General", layout = "Touch Bar", banner = "Banner", music = "Now Playing"
     case dock = "Dock", status = "Status", screen = "Screen Island"
 
     var symbol: String {
         switch self {
         case .general: return "gearshape"
         case .layout: return "rectangle.and.hand.point.up.left"
+        case .banner: return "paintbrush.pointed"
         case .music: return "music.note"
         case .dock: return "dock.rectangle"
         case .status: return "cloud.sun"
@@ -69,6 +70,7 @@ struct SettingsView: View {
                 switch tab {
                 case .general: general
                 case .layout: layout
+                case .banner: banner
                 case .music: music
                 case .dock: dock
                 case .status: status
@@ -86,7 +88,7 @@ struct SettingsView: View {
                 Image(systemName: item.symbol).font(.system(size: 17)).frame(height: 22)
                 Text(item.rawValue).font(.system(size: 11))
             }
-            .frame(width: 88, height: 48)
+            .frame(width: 76, height: 48)
             .foregroundStyle(tab == item ? Color.accentColor : .secondary)
             .background(RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(tab == item ? 0.08 : 0)))
             .contentShape(Rectangle())
@@ -188,6 +190,32 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: Banner
+
+    private var banner: some View {
+        Form {
+            Section {
+                Banner().frame(height: 60).listRowInsets(EdgeInsets())
+            } footer: {
+                Text("Tap the banner anywhere for the next style. On the Touch Bar, open it with the paintbrush.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                TextField("Text", text: $prefs.bannerText, prompt: Text(Prefs.systemName))
+                Picker("Style", selection: $prefs.bannerStyle) {
+                    ForEach(BannerStyle.allCases) { Text($0.name).tag($0.rawValue) }
+                }
+                Picker("Paint", selection: $prefs.bannerPaint) {
+                    ForEach(BannerPaint.allCases) { Text($0.name).tag($0.rawValue) }
+                }
+                .pickerStyle(.segmented)
+                Slider(value: $prefs.bannerSpeed, in: 15...160) { Text("Speed") }
+                Toggle("L33t speak", isOn: $prefs.bannerLeet)
+            }
+        }
+        .formStyle(.grouped)
+    }
+
     // MARK: Now playing
 
     private var music: some View {
@@ -255,6 +283,7 @@ struct SettingsView: View {
                 Toggle("Open it when the pointer touches it", isOn: $prefs.screenHover)
                 Toggle("Keep a thin strip there when nothing is happening", isOn: $prefs.screenIdle)
                 Toggle("Show the title briefly when the track changes", isOn: $prefs.screenTrackPeek)
+                Toggle("File shelf: drag files to the island to park them", isOn: $prefs.shelf)
                 Toggle("Glow behind the album art", isOn: $prefs.screenGlow)
                 Toggle("Show it over full-screen apps", isOn: $prefs.screenFullScreen)
             }

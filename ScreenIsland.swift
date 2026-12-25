@@ -26,6 +26,9 @@ final class Live: ObservableObject {
 final class IslandModel: ObservableObject {
     @Published var isOpen = false
     @Published var size = CGSize(width: 90, height: 5)
+    @Published var showsShelf = false
+    @Published var isOfferingDrop = false    // a file is being dragged somewhere
+    @Published var isDropTarget = false      // and it is over the island now
     static let openSize = CGSize(width: 500, height: 166)
 }
 
@@ -50,6 +53,28 @@ final class ScreenIsland {
                 rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
                 owner: self, userInfo: ["island": true]))
         }
+        // Files dropped anywhere on the island.
+        var dragOver: (Bool) -> Void = { _ in }
+        var dropped: ([URL]) -> Void = { _ in }
+        private func accepts(_ info: NSDraggingInfo) -> Bool {
+            Prefs.shared.shelf && info.draggingSource == nil
+                && info.draggingPasteboard.canReadObject(forClasses: [NSURL.self],
+                                                         options: [.urlReadingFileURLsOnly: true])
+        }
+        override func draggingEntered(_ info: NSDraggingInfo) -> NSDragOperation {
+            guard accepts(info) else { return [] }
+            dragOver(true)
+            return .copy
+        }
+        override func draggingUpdated(_ info: NSDraggingInfo) -> NSDragOperation { accepts(info) ? .copy : [] }
+        override func draggingExited(_ info: NSDraggingInfo?) { dragOver(false) }
+        override func prepareForDragOperation(_ info: NSDraggingInfo) -> Bool { accepts(info) }
+        override func performDragOperation(_ info: NSDraggingInfo) -> Bool {
+            let urls = info.draggingPasteboard.readObjects(
+                forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+            dropped(urls)
+            return !urls.isEmpty
+        }
         override func mouseEntered(with event: NSEvent) { super.mouseEntered(with: event); pointerMoved() }
         override func mouseExited(with event: NSEvent) { super.mouseExited(with: event); pointerMoved() }
     }
@@ -59,6 +84,7 @@ final class ScreenIsland {
     private var hoverCheck: DispatchWorkItem?
     private var shrink: DispatchWorkItem?
     private var noticeEnd: DispatchWorkItem?
+    private var openCheck: Timer?
 
     /// Follows the settings and whatever is happening. Safe to call often.
     func update() {
@@ -69,7 +95,7 @@ final class ScreenIsland {
             return
         }
         let hasContent = NowPlaying.shared.player != nil || Live.shared.focusEnd != nil
-            || Live.shared.notice != nil
+            || Live.shared.notice != nil || model.isOfferingDrop
         if !model.isOpen && !hasContent && !prefs.screenIdle {
             panel?.orderOut(nil)
             return
@@ -96,6 +122,17 @@ final class ScreenIsland {
 
     func setOpen(_ open: Bool) {
         guard open != model.isOpen else { return }
+        openCheck?.invalidate()
+        openCheck = nil
+        if open {
+            if Shelf.shared.items.isEmpty && !model.isDropTarget { model.showsShelf = false }
+            // Dragging can hide the pointer leaving, so also look once a second while open.
+            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.closeIfPointerLeft() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            openCheck = timer
+        }
         if open {
             Live.shared.willOpen()
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
@@ -106,6 +143,38 @@ final class ScreenIsland {
         update()
     }
 
+    // MARK: Files
+
+    /// Grows a target to aim for while a file is being dragged.
+    func offerDrop(_ offering: Bool) {
+        // Give a drop that is just landing time to arrive first.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (offering ? 0 : 0.3)) { [weak self] in
+            self?.model.isOfferingDrop = offering
+            self?.update()
+        }
+    }
+
+    private func dragOver(_ isOver: Bool) {
+        model.isDropTarget = isOver
+        if isOver {
+            model.showsShelf = true
+            setOpen(true)
+        }
+    }
+
+    private func dropped(_ urls: [URL]) {
+        model.isDropTarget = false
+        model.showsShelf = true
+        Shelf.shared.add(urls)
+    }
+
+    private func closeIfPointerLeft() {
+        guard let panel, NSEvent.pressedMouseButtons == 0,
+              !panel.frame.insetBy(dx: -1, dy: -1).contains(NSEvent.mouseLocation) else { return }
+        model.isDropTarget = false
+        setOpen(false)
+    }
+
     // MARK: Size
 
     private var screen: NSScreen? { NSScreen.screens.first }
@@ -113,6 +182,7 @@ final class ScreenIsland {
     private var restingSize: CGSize {
         let menuBar = max(24, (screen.map { $0.frame.maxY - $0.visibleFrame.maxY }) ?? 24)
         let height = min(menuBar, 38)
+        if model.isOfferingDrop { return CGSize(width: 260, height: height + 10) }
         if Live.shared.notice != nil { return CGSize(width: 300, height: height) }
         if NowPlaying.shared.player != nil || Live.shared.focusEnd != nil {
             return CGSize(width: Live.shared.focusEnd == nil ? 190 : 220, height: height)
@@ -150,6 +220,8 @@ final class ScreenIsland {
             guard let self, let panel = self.panel else { return }
             // One point of slack, because the pointer can rest on the very top edge.
             let isInside = panel.frame.insetBy(dx: -1, dy: -1).contains(NSEvent.mouseLocation)
+            // Keep the shelf in place while something is dragged off it.
+            if !isInside && NSEvent.pressedMouseButtons != 0 { return }
             self.setOpen(isInside)
         }
         hoverCheck = work
@@ -168,6 +240,9 @@ final class ScreenIsland {
         let host = Host(rootView: IslandView(model: model, tap: { [weak self] in self?.setOpen(true) }))
         host.sizingOptions = []
         host.pointerMoved = { [weak self] in self?.pointerMoved() }
+        host.dragOver = { [weak self] in self?.dragOver($0) }
+        host.dropped = { [weak self] in self?.dropped($0) }
+        host.registerForDraggedTypes([.fileURL])
         panel.contentView = host
         self.panel = panel
         place(model.size)
@@ -223,6 +298,7 @@ struct IslandView: View {
     @ObservedObject private var music = NowPlaying.shared
     @ObservedObject private var live = Live.shared
     @ObservedObject private var prefs = Prefs.shared
+    @ObservedObject private var shelf = Shelf.shared
     @Namespace private var space
     let tap: () -> Void
 
@@ -234,7 +310,8 @@ struct IslandView: View {
         ZStack(alignment: .top) {
             Color.black
             if model.isOpen {
-                open.transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .top)))
+                Group { if model.showsShelf && prefs.shelf { shelfPage } else { open } }
+                    .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .top)))
             } else {
                 resting.transition(.opacity)
             }
@@ -252,7 +329,11 @@ struct IslandView: View {
     // MARK: Resting
 
     @ViewBuilder private var resting: some View {
-        if let notice = live.notice {
+        if model.isOfferingDrop {
+            Label("Drop files here", systemImage: "tray.and.arrow.down.fill")
+                .font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                .frame(maxHeight: .infinity)
+        } else if let notice = live.notice {
             HStack(spacing: 8) {
                 Image(systemName: notice.symbol).foregroundStyle(notice.color)
                 Spacer(minLength: 4)
@@ -288,7 +369,23 @@ struct IslandView: View {
 
     // MARK: Open
 
-    private var open: some View {
+    @ViewBuilder private var open: some View {
+        if music.player == nil { idle } else { player }
+    }
+
+    /// Nothing is playing, so the name gets the whole wall. Tap it for another style.
+    private var idle: some View {
+        VStack(spacing: 10) {
+            Banner().frame(height: 92)
+            tools
+        }
+        .padding(.horizontal, 28)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
+        .frame(width: IslandModel.openSize.width, height: IslandModel.openSize.height)
+    }
+
+    private var player: some View {
         HStack(alignment: .center, spacing: 18) {
             artwork(side: 104, radius: 14)
                 .background {
@@ -301,9 +398,9 @@ struct IslandView: View {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(music.player == nil ? "Nothing playing" : music.title)
+                        Text(music.title)
                             .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
-                        Text(music.player == nil ? "Play something in Music or Spotify" : music.artist)
+                        Text(music.artist)
                             .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
                     }
                     .lineLimit(1)
@@ -313,20 +410,63 @@ struct IslandView: View {
                     }
                 }
                 if music.duration > 0 { Progress(music: music, tint: tint) }
-                if music.player != nil {
-                    HStack(spacing: 26) {
-                        control("backward.fill", "Previous track", 14) { music.previous() }
-                        control(music.isPlaying ? "pause.fill" : "play.fill",
-                                music.isPlaying ? "Pause" : "Play", 20) { music.playPause() }
-                        control("forward.fill", "Next track", 14) { music.next() }
-                    }
-                    .frame(maxWidth: .infinity)
+                HStack(spacing: 26) {
+                    control("backward.fill", "Previous track", 14) { music.previous() }
+                    control(music.isPlaying ? "pause.fill" : "play.fill",
+                            music.isPlaying ? "Pause" : "Play", 20) { music.playPause() }
+                    control("forward.fill", "Next track", 14) { music.next() }
                 }
+                .frame(maxWidth: .infinity)
                 tools
             }
         }
         .padding(.horizontal, 30)
         .padding(.top, 12)
+        .padding(.bottom, 12)
+        .frame(width: IslandModel.openSize.width, height: IslandModel.openSize.height)
+    }
+
+    // MARK: Shelf
+
+    private var shelfPage: some View {
+        VStack(spacing: 10) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) { ForEach(shelf.items) { ShelfTile(item: $0) } }
+                    .padding(.horizontal, 2)
+                    .frame(minWidth: 430, alignment: .leading)
+            }
+            .frame(height: 96)
+            .overlay {
+                if shelf.items.isEmpty || model.isDropTarget {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(.white.opacity(model.isDropTarget ? 0.9 : 0.3),
+                                      style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
+                    if shelf.items.isEmpty {
+                        Label("Drop files here", systemImage: "tray.and.arrow.down")
+                            .font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.7))
+                    }
+                }
+            }
+            HStack(spacing: 14) {
+                control("chevron.left", "Back to the player", 13) { model.showsShelf = false }
+                Text(shelf.items.count == 1 ? "1 file" : "\(shelf.items.count) files")
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.6))
+                Spacer()
+                if !shelf.items.isEmpty {
+                    Button("Clear") { shelf.clear() }
+                        .font(.system(size: 12)).foregroundStyle(.white.opacity(0.7))
+                    Button { shelf.airDrop() } label: {
+                        Label("AirDrop", systemImage: "dot.radiowaves.left.and.right")
+                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                            .padding(.horizontal, 12).padding(.vertical, 5)
+                            .background(Capsule().fill(.blue))
+                    }
+                }
+            }
+            .buttonStyle(PressStyle())
+        }
+        .padding(.horizontal, 32)
+        .padding(.top, 14)
         .padding(.bottom, 12)
         .frame(width: IslandModel.openSize.width, height: IslandModel.openSize.height)
     }
@@ -343,6 +483,11 @@ struct IslandView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
+            if prefs.shelf {
+                control(shelf.items.isEmpty ? "tray" : "tray.full.fill", "File shelf", 13) {
+                    model.showsShelf = true
+                }
+            }
             control("timer", live.focusEnd == nil ? "Start focus timer" : "Stop focus timer", 13,
                     isOn: live.focusEnd != nil) { live.toggleFocus() }
             control(live.isAwake ? "cup.and.saucer.fill" : "cup.and.saucer", "Keep the Mac awake", 13,
@@ -382,6 +527,45 @@ struct IslandView: View {
         .matchedGeometryEffect(id: "art", in: space)
         .scaleEffect(music.player == nil || music.isPlaying ? 1 : 0.92)
         .animation(.spring(response: 0.4, dampingFraction: 0.7), value: music.isPlaying)
+    }
+}
+
+/// Drag it out to use the file, click to open it, or hover for the remove button.
+private struct ShelfTile: View {
+    let item: Shelf.Item
+    @State private var isHovered = false
+
+    var body: some View {
+        VStack(spacing: 5) {
+            Image(nsImage: item.picture).resizable().aspectRatio(contentMode: .fit)
+                .frame(width: 56, height: 56)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            Text(item.name).font(.system(size: 10)).lineLimit(1).truncationMode(.middle)
+                .foregroundStyle(.white.opacity(0.8))
+        }
+        .frame(width: 78, height: 90)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(.white.opacity(isHovered ? 0.12 : 0)))
+        .contentShape(Rectangle())
+        .onTapGesture { NSWorkspace.shared.open(item.url) }
+        .onDrag { NSItemProvider(object: item.url as NSURL) }
+        .overlay(alignment: .topTrailing) {
+            if isHovered {
+                Button { Shelf.shared.remove(item.url) } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 14))
+                        .symbolRenderingMode(.palette).foregroundStyle(.white, .gray)
+                }
+                .buttonStyle(.plain).accessibilityLabel("Take \(item.name) off the shelf")
+            }
+        }
+        .onHover { isHovered = $0 }
+        .contextMenu {
+            Button("AirDrop") { Shelf.shared.airDrop(item.url) }
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
+            Button("Take off the shelf") { Shelf.shared.remove(item.url) }
+        }
+        .help(item.name)
+        .accessibilityLabel(item.name)
     }
 }
 

@@ -4,7 +4,7 @@ import AppKit
 /// Something that can sit on the Touch Bar.
 enum Widget: String, CaseIterable, Identifiable {
     case media, previous, next, timer, memory, clips, apps, dock
-    case battery, awake, calendar, controls, status, weather
+    case banner, shelf, battery, awake, calendar, controls, status, weather
 
     var id: String { rawValue }
 
@@ -18,6 +18,8 @@ enum Widget: String, CaseIterable, Identifiable {
         case .clips: return "Clipboard history"
         case .apps: return "Dock button (opens the Dock page)"
         case .dock: return "Dock icons, directly on the bar"
+        case .banner: return "Name banner"
+        case .shelf: return "File shelf"
         case .battery: return "Battery"
         case .awake: return "Keep awake"
         case .calendar: return "Next event"
@@ -37,6 +39,8 @@ enum Widget: String, CaseIterable, Identifiable {
         case .clips: return "doc.on.clipboard"
         case .apps: return "square.grid.2x2"
         case .dock: return "dock.rectangle"
+        case .banner: return "paintbrush.pointed.fill"
+        case .shelf: return "tray"
         case .battery: return "battery.100"
         case .awake: return "cup.and.saucer"
         case .calendar: return "calendar"
@@ -49,7 +53,7 @@ enum Widget: String, CaseIterable, Identifiable {
     var defaultPlace: Place {
         switch self {
         case .media, .next, .timer, .memory, .clips, .apps: return .main
-        case .battery, .awake, .calendar, .controls, .status: return .more
+        case .banner, .shelf, .battery, .awake, .calendar, .controls, .status: return .more
         case .previous, .dock, .weather: return .off
         }
     }
@@ -58,7 +62,8 @@ enum Widget: String, CaseIterable, Identifiable {
     @MainActor var width: CGFloat {
         switch self {
         case .media: return CGFloat(Prefs.shared.mediaWidth)
-        case .previous, .next, .clips, .apps: return 44
+        case .previous, .next, .clips, .apps, .banner: return 44
+        case .shelf: return 60
         case .timer: return 90
         case .memory: return Prefs.shared.showSwap ? 180 : 100
         case .dock: return 300
@@ -93,10 +98,14 @@ private func loadSlots() -> [WidgetSlot] {
               let place = Place(rawValue: parts[1]) else { return nil }
         return WidgetSlot(widget: widget, place: place)
     }
-    // Widgets added in a later version start in their default place.
-    let known = Set(saved.map(\.widget))
-    return saved + Widget.allCases.filter { !known.contains($0) }
-        .map { WidgetSlot(widget: $0, place: $0.defaultPlace) }
+    // Widgets added in a later version go first in their default place, so they get noticed.
+    var slots = saved
+    for widget in Widget.allCases.reversed() where !saved.contains(where: { $0.widget == widget }) {
+        let place = widget.defaultPlace
+        slots.insert(WidgetSlot(widget: widget, place: place),
+                     at: slots.firstIndex { $0.place == place } ?? slots.count)
+    }
+    return slots
 }
 
 @MainActor
@@ -142,12 +151,28 @@ final class Prefs: ObservableObject {
         didSet { save("fahrenheit", fahrenheit) }
     }
 
+    // Banner. An empty text means the name of the Mac's user.
+    @Published var bannerText = load("bannerText", "") { didSet { save("bannerText", bannerText) } }
+    @Published var bannerStyle = load("bannerStyle", BannerStyle.cyber.rawValue) { didSet { save("bannerStyle", bannerStyle) } }
+    @Published var bannerPaint = load("bannerPaint", BannerPaint.cyber.rawValue) { didSet { save("bannerPaint", bannerPaint) } }
+    @Published var bannerSpeed = load("bannerSpeed", 45.0) { didSet { save("bannerSpeed", bannerSpeed) } }
+    @Published var bannerLeet = load("bannerLeet", false) { didSet { save("bannerLeet", bannerLeet) } }
+
+    static let systemName = NSFullUserName().isEmpty ? NSUserName() : NSFullUserName()
+
+    var bannerShown: String {
+        let typed = bannerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = typed.isEmpty ? Self.systemName : typed
+        return bannerLeet ? BannerArt.leet(text) : text
+    }
+
     // Screen island
     @Published var screenIsland = load("screenIsland", true) { didSet { save("screenIsland", screenIsland) } }
     @Published var screenIdle = load("screenIdle", true) { didSet { save("screenIdle", screenIdle) } }
     @Published var screenHover = load("screenHover", true) { didSet { save("screenHover", screenHover) } }
     @Published var screenGlow = load("screenGlow", true) { didSet { save("screenGlow", screenGlow) } }
     @Published var screenTrackPeek = load("screenTrackPeek", true) { didSet { save("screenTrackPeek", screenTrackPeek) } }
+    @Published var shelf = load("shelf", true) { didSet { save("shelf", shelf) } }
     @Published var screenFullScreen = load("screenFullScreen", false) { didSet { save("screenFullScreen", screenFullScreen) } }
 
     func widgets(in place: Place) -> [Widget] {
