@@ -15,7 +15,8 @@ trap 'rm -rf "$WORK"' EXIT
 
 echo "Compiling..."
 xcrun swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos13.0" \
-  main.swift -o "$WORK/TouchIsland"
+  main.swift Prefs.swift NowPlaying.swift System.swift TouchBarViews.swift \
+  ScreenIsland.swift SettingsWindow.swift -o "$WORK/TouchIsland"
 
 pkill -x TouchIsland 2>/dev/null || true
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -31,12 +32,12 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
   <key>CFBundleExecutable</key><string>TouchIsland</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.2</string>
-  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleShortVersionString</key><string>0.3</string>
+  <key>CFBundleVersion</key><string>3</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSAppleEventsUsageDescription</key>
-  <string>TouchIsland plays, pauses and skips tracks in Music and Spotify.</string>
+  <string>TouchIsland shows and controls what plays in Music and Spotify.</string>
   <key>NSCalendarsUsageDescription</key>
   <string>TouchIsland shows your next event on the Touch Bar.</string>
   <key>NSCalendarsFullAccessUsageDescription</key>

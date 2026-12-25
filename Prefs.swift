@@ -1,0 +1,180 @@
+// Everything the Settings window can change. Saved in the app's own preferences.
+import AppKit
+
+/// Something that can sit on the Touch Bar.
+enum Widget: String, CaseIterable, Identifiable {
+    case media, previous, next, timer, memory, clips, apps, dock
+    case battery, awake, calendar, controls, status, weather
+
+    var id: String { rawValue }
+
+    var name: String {
+        switch self {
+        case .media: return "Now playing"
+        case .previous: return "Previous track"
+        case .next: return "Next track"
+        case .timer: return "Focus timer"
+        case .memory: return "Memory"
+        case .clips: return "Clipboard history"
+        case .apps: return "Dock button (opens the Dock page)"
+        case .dock: return "Dock icons, directly on the bar"
+        case .battery: return "Battery"
+        case .awake: return "Keep awake"
+        case .calendar: return "Next event"
+        case .controls: return "Brightness and volume"
+        case .status: return "Status (clock, Wi-Fi, battery)"
+        case .weather: return "Weather"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .media: return "music.note"
+        case .previous: return "backward.fill"
+        case .next: return "forward.fill"
+        case .timer: return "timer"
+        case .memory: return "memorychip"
+        case .clips: return "doc.on.clipboard"
+        case .apps: return "square.grid.2x2"
+        case .dock: return "dock.rectangle"
+        case .battery: return "battery.100"
+        case .awake: return "cup.and.saucer"
+        case .calendar: return "calendar"
+        case .controls: return "slider.horizontal.3"
+        case .status: return "clock"
+        case .weather: return "cloud.sun"
+        }
+    }
+
+    var defaultPlace: Place {
+        switch self {
+        case .media, .next, .timer, .memory, .clips, .apps: return .main
+        case .battery, .awake, .calendar, .controls, .status: return .more
+        case .previous, .dock, .weather: return .off
+        }
+    }
+
+    /// The widest this normally gets on the Touch Bar, in points.
+    @MainActor var width: CGFloat {
+        switch self {
+        case .media: return CGFloat(Prefs.shared.mediaWidth)
+        case .previous, .next, .clips, .apps: return 44
+        case .timer: return 90
+        case .memory: return Prefs.shared.showSwap ? 180 : 100
+        case .dock: return 300
+        case .battery, .weather: return 90
+        case .awake: return 126
+        case .calendar: return 170
+        case .controls: return 96
+        case .status: return 190
+        }
+    }
+}
+
+enum Place: String, CaseIterable {
+    case main, more, off
+    var name: String { self == .main ? "Main" : self == .more ? "More" : "Off" }
+}
+
+struct WidgetSlot: Identifiable, Equatable {
+    let widget: Widget
+    var place: Place
+    var id: String { widget.rawValue }
+}
+
+private func load<T>(_ key: String, _ fallback: T) -> T {
+    UserDefaults.standard.object(forKey: key) as? T ?? fallback
+}
+
+private func loadSlots() -> [WidgetSlot] {
+    let saved: [WidgetSlot] = load("slots", [String]()).compactMap {
+        let parts = $0.split(separator: ":").map(String.init)
+        guard parts.count == 2, let widget = Widget(rawValue: parts[0]),
+              let place = Place(rawValue: parts[1]) else { return nil }
+        return WidgetSlot(widget: widget, place: place)
+    }
+    // Widgets added in a later version start in their default place.
+    let known = Set(saved.map(\.widget))
+    return saved + Widget.allCases.filter { !known.contains($0) }
+        .map { WidgetSlot(widget: $0, place: $0.defaultPlace) }
+}
+
+@MainActor
+final class Prefs: ObservableObject {
+    static let shared = Prefs()
+    nonisolated static let changed = Notification.Name("local.touchisland.prefs")
+
+    // Touch Bar
+    @Published var slots = loadSlots() {
+        didSet { save("slots", slots.map { "\($0.widget.rawValue):\($0.place.rawValue)" }) }
+    }
+    @Published var fullWidth = load("fullWidth", false) { didSet { save("fullWidth", fullWidth) } }
+    @Published var openAtStart = load("openAtStart", false) { didSet { save("openAtStart", openAtStart) } }
+
+    // Now playing
+    @Published var mediaWidth = load("mediaWidth", 150.0) { didSet { save("mediaWidth", mediaWidth) } }
+    @Published var showArt = load("showArt", true) { didSet { save("showArt", showArt) } }
+    @Published var showBars = load("showBars", true) { didSet { save("showBars", showBars) } }
+    @Published var tintFromArt = load("tintFromArt", true) { didSet { save("tintFromArt", tintFromArt) } }
+
+    // Tools
+    @Published var focusMinutes = load("focusMinutes", 25) { didSet { save("focusMinutes", focusMinutes) } }
+    @Published var maxClips = load("maxClips", 6) { didSet { save("maxClips", maxClips) } }
+    @Published var showSwap = load("showSwap", true) { didSet { save("showSwap", showSwap) } }
+
+    // Dock
+    @Published var dockFinder = load("dockFinder", true) { didSet { save("dockFinder", dockFinder) } }
+    @Published var dockTrash = load("dockTrash", true) { didSet { save("dockTrash", dockTrash) } }
+    @Published var dockOnlyRunning = load("dockOnlyRunning", false) { didSet { save("dockOnlyRunning", dockOnlyRunning) } }
+    @Published var dockBadges = load("dockBadges", true) { didSet { save("dockBadges", dockBadges) } }
+
+    // Status
+    @Published var statusDate = load("statusDate", true) { didSet { save("statusDate", statusDate) } }
+    @Published var statusClock = load("statusClock", true) { didSet { save("statusClock", statusClock) } }
+    @Published var statusWifi = load("statusWifi", true) { didSet { save("statusWifi", statusWifi) } }
+    @Published var statusBattery = load("statusBattery", false) { didSet { save("statusBattery", statusBattery) } }
+
+    // Weather. Nothing is sent anywhere until a city is chosen.
+    @Published var city = load("city", "") { didSet { save("city", city) } }
+    @Published var latitude = load("latitude", 0.0) { didSet { save("latitude", latitude) } }
+    @Published var longitude = load("longitude", 0.0) { didSet { save("longitude", longitude) } }
+    @Published var fahrenheit = load("fahrenheit", Locale.current.measurementSystem == .us) {
+        didSet { save("fahrenheit", fahrenheit) }
+    }
+
+    // Screen island
+    @Published var screenIsland = load("screenIsland", true) { didSet { save("screenIsland", screenIsland) } }
+    @Published var screenIdle = load("screenIdle", true) { didSet { save("screenIdle", screenIdle) } }
+    @Published var screenHover = load("screenHover", true) { didSet { save("screenHover", screenHover) } }
+    @Published var screenGlow = load("screenGlow", true) { didSet { save("screenGlow", screenGlow) } }
+    @Published var screenTrackPeek = load("screenTrackPeek", true) { didSet { save("screenTrackPeek", screenTrackPeek) } }
+    @Published var screenFullScreen = load("screenFullScreen", false) { didSet { save("screenFullScreen", screenFullScreen) } }
+
+    func widgets(in place: Place) -> [Widget] {
+        slots.filter { $0.place == place }.map(\.widget)
+    }
+
+    func resetLayout() {
+        slots = Widget.allCases.map { WidgetSlot(widget: $0, place: $0.defaultPlace) }
+    }
+
+    /// Room needed on the main page, and room there is, in points.
+    var fit: (needed: CGFloat, available: CGFloat) {
+        var widths = widgets(in: .main).map(\.width)
+        if !widgets(in: .more).isEmpty { widths.append(44) }
+        let needed = widths.reduce(48) { $0 + 8 + $1 }
+        return (needed, fullWidth ? 1000 : 700)
+    }
+
+    private func save(_ key: String, _ value: Any) {
+        UserDefaults.standard.set(value, forKey: key)
+        // Several changes in a row, such as dragging a slider, count as one.
+        NSObject.cancelPreviousPerformRequests(withTarget: Announcer.shared)
+        Announcer.shared.perform(#selector(Announcer.announce), with: nil, afterDelay: 0.15)
+    }
+
+    private final class Announcer: NSObject {
+        static let shared = Announcer()
+        @objc func announce() { NotificationCenter.default.post(name: Prefs.changed, object: nil) }
+    }
+}

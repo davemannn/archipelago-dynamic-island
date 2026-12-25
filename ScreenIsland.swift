@@ -1,0 +1,435 @@
+// The island at the top of the screen. It rests small, and opens when the pointer reaches it.
+import AppKit
+import SwiftUI
+
+/// What the rest of the app tells the island.
+@MainActor
+final class Live: ObservableObject {
+    static let shared = Live()
+    struct Notice: Equatable { let symbol: String; let text: String; let color: Color }
+
+    @Published var focusEnd: Date?
+    @Published var battery: BatteryStatus?
+    @Published var isAwake = false
+    @Published var nextEvent: String?
+    @Published var notice: Notice?
+
+    // Set by the app delegate.
+    var toggleFocus: () -> Void = {}
+    var toggleAwake: () -> Void = {}
+    var openCalendar: () -> Void = {}
+    var openSettings: () -> Void = {}
+    var willOpen: () -> Void = {}
+}
+
+@MainActor
+final class IslandModel: ObservableObject {
+    @Published var isOpen = false
+    @Published var size = CGSize(width: 90, height: 5)
+    static let openSize = CGSize(width: 500, height: 166)
+}
+
+// MARK: - Window
+
+@MainActor
+final class ScreenIsland {
+    private final class Panel: NSPanel {
+        override var canBecomeKey: Bool { false }
+        override func constrainFrameRect(_ rect: NSRect, to screen: NSScreen?) -> NSRect { rect }
+    }
+
+    private final class Host: NSHostingView<IslandView> {
+        var pointerMoved: () -> Void = {}
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            for area in trackingAreas where area.owner === self && area.userInfo?["island"] != nil {
+                removeTrackingArea(area)
+            }
+            addTrackingArea(NSTrackingArea(
+                rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self, userInfo: ["island": true]))
+        }
+        override func mouseEntered(with event: NSEvent) { super.mouseEntered(with: event); pointerMoved() }
+        override func mouseExited(with event: NSEvent) { super.mouseExited(with: event); pointerMoved() }
+    }
+
+    let model = IslandModel()
+    private var panel: Panel?
+    private var hoverCheck: DispatchWorkItem?
+    private var shrink: DispatchWorkItem?
+    private var noticeEnd: DispatchWorkItem?
+
+    /// Follows the settings and whatever is happening. Safe to call often.
+    func update() {
+        let prefs = Prefs.shared
+        guard prefs.screenIsland else {
+            panel?.orderOut(nil)
+            panel = nil
+            return
+        }
+        let hasContent = NowPlaying.shared.player != nil || Live.shared.focusEnd != nil
+            || Live.shared.notice != nil
+        if !model.isOpen && !hasContent && !prefs.screenIdle {
+            panel?.orderOut(nil)
+            return
+        }
+        let panel = self.panel ?? makePanel()
+        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        if prefs.screenFullScreen { panel.collectionBehavior.insert(.fullScreenAuxiliary) }
+        panel.orderFrontRegardless()
+        resize()
+    }
+
+    /// Shows a short message, such as the charger being connected.
+    func show(_ notice: Live.Notice) {
+        noticeEnd?.cancel()
+        Live.shared.notice = notice
+        update()
+        let end = DispatchWorkItem { [weak self] in
+            Live.shared.notice = nil
+            self?.update()
+        }
+        noticeEnd = end
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: end)
+    }
+
+    func setOpen(_ open: Bool) {
+        guard open != model.isOpen else { return }
+        if open {
+            Live.shared.willOpen()
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        }
+        // Make room first, then animate inside it.
+        if open { place(IslandModel.openSize) }
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) { model.isOpen = open }
+        update()
+    }
+
+    // MARK: Size
+
+    private var screen: NSScreen? { NSScreen.screens.first }
+
+    private var restingSize: CGSize {
+        let menuBar = max(24, (screen.map { $0.frame.maxY - $0.visibleFrame.maxY }) ?? 24)
+        let height = min(menuBar, 38)
+        if Live.shared.notice != nil { return CGSize(width: 300, height: height) }
+        if NowPlaying.shared.player != nil || Live.shared.focusEnd != nil {
+            return CGSize(width: Live.shared.focusEnd == nil ? 190 : 220, height: height)
+        }
+        return CGSize(width: 90, height: 5)
+    }
+
+    private func resize() {
+        let target = model.isOpen ? IslandModel.openSize : restingSize
+        guard model.size != target || panel?.frame.size != target else { return }
+        // The window only stays larger than the island while it animates, so it never
+        // blocks clicks on the menu bar.
+        place(CGSize(width: max(target.width, model.size.width),
+                     height: max(target.height, model.size.height)))
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) { model.size = target }
+        shrink?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.place(target) }
+        shrink = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
+    }
+
+    private func place(_ size: CGSize) {
+        guard let screen, let panel else { return }
+        let frame = NSRect(x: (screen.frame.midX - size.width / 2).rounded(),
+                           y: screen.frame.maxY - size.height, width: size.width, height: size.height)
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
+    }
+
+    // MARK: Pointer
+
+    private func pointerMoved() {
+        guard Prefs.shared.screenHover || model.isOpen else { return }
+        hoverCheck?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let panel = self.panel else { return }
+            // One point of slack, because the pointer can rest on the very top edge.
+            let isInside = panel.frame.insetBy(dx: -1, dy: -1).contains(NSEvent.mouseLocation)
+            self.setOpen(isInside)
+        }
+        hoverCheck = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + (model.isOpen ? 0.35 : 0.12), execute: work)
+    }
+
+    private func makePanel() -> Panel {
+        let panel = Panel(contentRect: NSRect(origin: .zero, size: model.size),
+                          styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 3)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        let host = Host(rootView: IslandView(model: model, tap: { [weak self] in self?.setOpen(true) }))
+        host.sizingOptions = []
+        host.pointerMoved = { [weak self] in self?.pointerMoved() }
+        panel.contentView = host
+        self.panel = panel
+        place(model.size)
+        return panel
+    }
+
+    var windowNumber: Int? { panel?.windowNumber }
+}
+
+// MARK: - Shape
+
+/// Flat against the top of the screen, with small outward curves there and round corners below.
+struct IslandShape: Shape {
+    var top: CGFloat
+    var bottom: CGFloat
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(top, bottom) }
+        set { top = newValue.first; bottom = newValue.second }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let top = min(top, rect.height / 2)
+        let bottom = min(bottom, rect.height - top)
+        let left = rect.minX + top, right = rect.maxX - top
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addQuadCurve(to: CGPoint(x: left, y: rect.minY + top), control: CGPoint(x: left, y: rect.minY))
+        path.addLine(to: CGPoint(x: left, y: rect.maxY - bottom))
+        path.addQuadCurve(to: CGPoint(x: left + bottom, y: rect.maxY), control: CGPoint(x: left, y: rect.maxY))
+        path.addLine(to: CGPoint(x: right - bottom, y: rect.maxY))
+        path.addQuadCurve(to: CGPoint(x: right, y: rect.maxY - bottom), control: CGPoint(x: right, y: rect.maxY))
+        path.addLine(to: CGPoint(x: right, y: rect.minY + top))
+        path.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY), control: CGPoint(x: right, y: rect.minY))
+        path.closeSubpath()
+        return path
+    }
+}
+
+// MARK: - Contents
+
+struct Bars: NSViewRepresentable {
+    let isMoving: Bool
+    let color: NSColor
+    func makeNSView(context: Context) -> BarsView { BarsView() }
+    func updateNSView(_ view: BarsView, context: Context) {
+        view.color = color
+        view.isMoving = isMoving
+    }
+}
+
+struct IslandView: View {
+    @ObservedObject var model: IslandModel
+    @ObservedObject private var music = NowPlaying.shared
+    @ObservedObject private var live = Live.shared
+    @ObservedObject private var prefs = Prefs.shared
+    @Namespace private var space
+    let tap: () -> Void
+
+    private var tint: Color {
+        prefs.tintFromArt ? Color(nsColor: music.tint ?? .white) : .white
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Color.black
+            if model.isOpen {
+                open.transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .top)))
+            } else {
+                resting.transition(.opacity)
+            }
+        }
+        .frame(width: model.size.width, height: model.size.height)
+        .clipShape(IslandShape(top: model.isOpen ? 12 : 6, bottom: model.isOpen ? 26 : 10))
+        .contentShape(Rectangle())
+        .onTapGesture { if !model.isOpen { tap() } }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .environment(\.colorScheme, .dark)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("TouchIsland")
+    }
+
+    // MARK: Resting
+
+    @ViewBuilder private var resting: some View {
+        if let notice = live.notice {
+            HStack(spacing: 8) {
+                Image(systemName: notice.symbol).foregroundStyle(notice.color)
+                Spacer(minLength: 4)
+                Text(notice.text).lineLimit(1)
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 18)
+            .frame(maxHeight: .infinity)
+        } else if music.player != nil || live.focusEnd != nil {
+            HStack(spacing: 6) {
+                if music.player != nil {
+                    artwork(side: 18, radius: 4)
+                } else {
+                    Image(systemName: "timer").foregroundStyle(.indigo)
+                }
+                Spacer(minLength: 0)
+                if let end = live.focusEnd {
+                    Text(timerInterval: Date()...max(end, Date()), countsDown: true)
+                        .font(.system(size: 12, weight: .medium)).monospacedDigit()
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 44, alignment: .trailing)
+                }
+                if music.player != nil && prefs.showBars {
+                    Bars(isMoving: music.isPlaying, color: NSColor(tint)).frame(width: 18, height: 16)
+                }
+            }
+            .padding(.horizontal, 15)
+            .frame(maxHeight: .infinity)
+        }
+    }
+
+    // MARK: Open
+
+    private var open: some View {
+        HStack(alignment: .center, spacing: 18) {
+            artwork(side: 104, radius: 14)
+                .background {
+                    if prefs.screenGlow, let art = music.art {
+                        Image(nsImage: art).resizable().blur(radius: 28).opacity(0.55).scaleEffect(1.25)
+                    }
+                }
+                .onTapGesture { music.openPlayer() }
+                .accessibilityLabel("Open the player")
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(music.player == nil ? "Nothing playing" : music.title)
+                            .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                        Text(music.player == nil ? "Play something in Music or Spotify" : music.artist)
+                            .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
+                    }
+                    .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if prefs.showBars && music.isPlaying {
+                        Bars(isMoving: true, color: NSColor(tint)).frame(width: 18, height: 16)
+                    }
+                }
+                if music.duration > 0 { Progress(music: music, tint: tint) }
+                if music.player != nil {
+                    HStack(spacing: 26) {
+                        control("backward.fill", "Previous track", 14) { music.previous() }
+                        control(music.isPlaying ? "pause.fill" : "play.fill",
+                                music.isPlaying ? "Pause" : "Play", 20) { music.playPause() }
+                        control("forward.fill", "Next track", 14) { music.next() }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                tools
+            }
+        }
+        .padding(.horizontal, 30)
+        .padding(.top, 12)
+        .padding(.bottom, 12)
+        .frame(width: IslandModel.openSize.width, height: IslandModel.openSize.height)
+    }
+
+    private var tools: some View {
+        HStack(spacing: 12) {
+            if let battery = live.battery {
+                Label("\(battery.percent)%", systemImage: battery.isPluggedIn ? "bolt.fill" : "battery.75")
+                    .foregroundStyle(battery.isPluggedIn ? .green
+                        : battery.percent <= lowBatteryPercent ? .red : .white.opacity(0.7))
+            }
+            if let event = live.nextEvent {
+                Button { live.openCalendar() } label: { Label(event, systemImage: "calendar") }
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            control("timer", live.focusEnd == nil ? "Start focus timer" : "Stop focus timer", 13,
+                    isOn: live.focusEnd != nil) { live.toggleFocus() }
+            control(live.isAwake ? "cup.and.saucer.fill" : "cup.and.saucer", "Keep the Mac awake", 13,
+                    isOn: live.isAwake) { live.toggleAwake() }
+            control("gearshape", "Settings", 13) { live.openSettings() }
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(.white.opacity(0.7))
+    }
+
+    private func control(_ symbol: String, _ label: String, _ size: CGFloat, isOn: Bool = false,
+                         _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: size, weight: .medium))
+                .foregroundStyle(isOn ? Color.indigo : .white)
+                .frame(minWidth: 24, minHeight: 22).contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+        .help(label)
+        .accessibilityLabel(label)
+    }
+
+    private func artwork(side: CGFloat, radius: CGFloat) -> some View {
+        ZStack {
+            if let art = music.art {
+                Image(nsImage: art).resizable().transition(.opacity)
+            } else {
+                LinearGradient(colors: [Color(white: 0.24), Color(white: 0.14)],
+                               startPoint: .top, endPoint: .bottom)
+                Image(systemName: "music.note").font(.system(size: side * 0.42))
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+        }
+        .frame(width: side, height: side)
+        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .matchedGeometryEffect(id: "art", in: space)
+        .scaleEffect(music.player == nil || music.isPlaying ? 1 : 0.92)
+        .animation(.spring(response: 0.4, dampingFraction: 0.7), value: music.isPlaying)
+    }
+}
+
+private struct PressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.82 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.6), value: configuration.isPressed)
+    }
+}
+
+/// Exists only while the island is open, so its one-second updates stop when it closes.
+private struct Progress: View {
+    @ObservedObject var music: NowPlaying
+    let tint: Color
+    @State private var dragged: Double?
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let position = dragged.map { $0 * music.duration } ?? music.position(at: context.date)
+            HStack(spacing: 8) {
+                Text(time(position))
+                GeometryReader { area in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(.white.opacity(0.18))
+                        Capsule().fill(tint)
+                            .frame(width: area.size.width * min(1, position / max(1, music.duration)))
+                    }
+                    .frame(height: dragged == nil ? 4 : 7)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 0)
+                        .onChanged { dragged = min(1, max(0, $0.location.x / area.size.width)) }
+                        .onEnded { _ in
+                            if let dragged { music.seek(to: dragged * music.duration) }
+                            dragged = nil
+                        })
+                }
+                .frame(height: 12)
+                Text("-" + time(music.duration - position))
+            }
+            .font(.system(size: 10)).monospacedDigit()
+            .foregroundStyle(.white.opacity(0.55))
+        }
+    }
+
+    private func time(_ seconds: Double) -> String {
+        let whole = max(0, Int(seconds))
+        return String(format: "%d:%02d", whole / 60, whole % 60)
+    }
+}
