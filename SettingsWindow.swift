@@ -39,12 +39,21 @@ enum LoginItem {
 }
 
 enum SettingsTab: String, CaseIterable {
-    case general = "General", look = "Themes", layout = "Touch Bar", banner = "Banner", music = "Now Playing"
-    case dock = "Dock", status = "Status", screen = "Screen Island"
+    case general = "General", look = "Themes", screen = "Screen Island", layout = "Touch Bar"
+    case banner = "Banner", music = "Now Playing", dock = "Dock", status = "Status"
 
-    /// Without a Touch Bar, its pages have nothing to change.
-    @MainActor static var available: [SettingsTab] {
-        SystemTouchBar.isAvailable ? allCases : [.general, .look, .banner, .music, .screen]
+    /// The sections inside the Touch Bar tab.
+    static let touchBar: [SettingsTab] = [.layout, .banner, .music, .dock, .status]
+
+    /// The tabs along the top. Without a Touch Bar, the banner and the music settings still
+    /// matter for the screen island, so they get tabs of their own.
+    @MainActor static var top: [SettingsTab] {
+        SystemTouchBar.isAvailable ? [.general, .look, .screen, .layout] : [.general, .look, .screen, .banner, .music]
+    }
+
+    /// The tab along the top that this belongs to.
+    @MainActor var topTab: SettingsTab {
+        SystemTouchBar.isAvailable && Self.touchBar.contains(self) ? .layout : self
     }
 
     var symbol: String {
@@ -71,9 +80,10 @@ struct SettingsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) { ForEach(SettingsTab.available, id: \.self, content: tabButton) }
+            HStack(spacing: 6) { ForEach(SettingsTab.top, id: \.self, content: tabButton) }
                 .padding(.vertical, 10)
             Divider()
+            if tab.topTab == .layout { sections.transition(.move(edge: .top).combined(with: .opacity)) }
             Group {
                 switch tab {
                 case .general: general
@@ -93,23 +103,54 @@ struct SettingsView: View {
         .frame(width: 760, height: 680)
     }
 
+    /// The second row, inside the Touch Bar tab.
+    private var sections: some View {
+        HStack(spacing: 4) {
+            ForEach(SettingsTab.touchBar, id: \.self) { item in
+                let isOn = tab == item
+                Button { open(item) } label: {
+                    Label(item == .layout ? "Layout" : item.rawValue, systemImage: item == .layout ? "square.grid.3x1.below.line.grid.1x2" : item.symbol)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(isOn ? Color.white : .primary)
+                        .padding(.horizontal, 12).frame(height: 26)
+                        .background {
+                            if isOn { Capsule().fill(Color.accentColor).matchedGeometryEffect(id: "section", in: space) }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isOn ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(Capsule().fill(.primary.opacity(0.07)))
+        .frame(maxWidth: .infinity)
+        .padding(.top, 10).padding(.bottom, 8)
+        .background(.primary.opacity(0.04))
+    }
+
+    private func open(_ item: SettingsTab) {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) { tab = item }
+    }
+
     private func tabButton(_ item: SettingsTab) -> some View {
-        Button { withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) { tab = item } } label: {
+        let isOn = tab.topTab == item
+        return Button { if !isOn { open(item) } } label: {
             VStack(spacing: 4) {
                 Image(systemName: item.symbol).font(.system(size: 17)).frame(height: 22)
                 Text(item.rawValue).font(.system(size: 11))
             }
-            .frame(width: 84, height: 48)
-            .foregroundStyle(tab == item ? Color.accentColor : .secondary)
+            .frame(width: 100, height: 48)
+            .foregroundStyle(isOn ? Color.accentColor : .secondary)
             .background {
-                if tab == item {
+                if isOn {
                     RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.08)).matchedGeometryEffect(id: "tab", in: space)
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(tab == item ? .isSelected : [])
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
     // MARK: General
@@ -221,7 +262,7 @@ struct SettingsView: View {
             pinned { TouchBarPreview(page: .main) }
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    LayoutEditor { page in withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) { tab = page } }
+                    LayoutEditor(openTab: open)
                     Toggle("Use the full width and hide the Control Strip while open", isOn: $prefs.fullWidth)
                 }
                 .padding(20)
@@ -255,7 +296,7 @@ struct SettingsView: View {
     private var banner: some View {
         previewed {
             Banner().frame(height: 60)
-            Text("Click the banner for the next style. On the Touch Bar, open it with the paintbrush.")
+            Text("Click the banner for the next style. The screen island shows the same banner.")
                 .font(.caption).foregroundStyle(.secondary)
         } form: {
             Section {
@@ -281,13 +322,17 @@ struct SettingsView: View {
                 Toggle("Show album art", isOn: $prefs.showArt)
                 Toggle("Show moving bars while music plays", isOn: $prefs.showBars)
                 Toggle("Use the album's colour", isOn: $prefs.tintFromArt)
+            } footer: {
+                Text("The moving bars and the colour also apply to the screen island.").font(.caption).foregroundStyle(.secondary)
             }
-            Section("Touch Bar") {
-                Slider(value: $prefs.mediaWidth, in: 100...320, step: 10) {
-                    Text("Width: \(Int(prefs.mediaWidth))")
+            if SystemTouchBar.isAvailable {
+                Section("Button") {
+                    Slider(value: $prefs.mediaWidth, in: 100...320, step: 10) {
+                        Text("Width: \(Int(prefs.mediaWidth))")
+                    }
+                    Text("Tap to play or pause, swipe to change track, or hold and slide to seek.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                Text("Tap to play or pause, swipe to change track, or hold and slide to seek.")
-                    .font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -389,7 +434,7 @@ private struct CityPicker: View {
             }
             .buttonStyle(.link)
         }
-        Text("The search and the city's position go to open-meteo.com. Nothing is sent until you choose a city here. Then drag Weather onto a page under Touch Bar.")
+        Text("The search and the city's position go to open-meteo.com. Nothing is sent until you choose a city here. Then drag Weather onto a page under Layout.")
             .font(.caption).foregroundStyle(.secondary)
     }
 
