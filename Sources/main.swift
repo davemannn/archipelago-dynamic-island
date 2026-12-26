@@ -614,7 +614,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         if let first = Agents.shared.all.first { Agents.shared.open(first) } else { Live.shared.notify("terminal", "Claude Code isn't running", nil) }
     }
 
-    /// From a script: open "archipelago://show?text=Done". Nothing happens until it is turned on in the settings.
+    /// From a script: open -g "archipelago://show?text=Done". Nothing happens until it is turned on in the settings.
     func application(_ application: NSApplication, open urls: [URL]) {
         guard Prefs.shared.scriptLinks else { return }
         for link in urls.prefix(3).compactMap(ScriptLink.init) {

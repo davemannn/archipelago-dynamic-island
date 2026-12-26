@@ -64,7 +64,7 @@ Choose and arrange the buttons in Settings, and pick a theme: Midnight, Night Ci
 **Your own scripts** can show messages too, once you turn that on under Extras:
 
 ```bash
-make && open "archipelago://show?text=Build%20done&symbol=hammer.fill&color=green"
+make && open -g "archipelago://show?text=Build%20done&symbol=hammer.fill&color=green"
 ```
 
 ### The Touch Bar

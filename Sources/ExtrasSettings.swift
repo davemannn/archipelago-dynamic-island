@@ -6,7 +6,7 @@ struct ExtrasSettings: View {
     @ObservedObject private var prefs = Prefs.shared
     @ObservedObject private var lyrics = Lyrics.shared
     @State private var canRead = CGPreflightScreenCaptureAccess()
-    private static let example = "open \"archipelago://show?text=Build%20done&symbol=hammer.fill&color=green\""
+    private static let example = "open -g \"archipelago://show?text=Build%20done&symbol=hammer.fill&color=green\""
 
     var body: some View {
         Form {
