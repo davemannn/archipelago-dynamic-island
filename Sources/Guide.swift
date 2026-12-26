@@ -181,7 +181,7 @@ struct GuideView: View {
             ScreenIslandPreview()
             tip("cursorarrow.motionlines", "Open and close", "Move the pointer to the top middle of the screen. Move it away to close.")
             tip("music.note", "Music", "Works with Music, Spotify and browsers. The song scrolls by while the island is closed. Click the cover to open the player.")
-            tip("doc.on.clipboard", "Everything else", "The row of buttons opens your clipboard history, file shelf, visualizer and more. Right-click a button for more choices. Choose and arrange them in Settings › Screen Island.")
+            tip("doc.on.clipboard", "Everything else", "The row of buttons opens your clipboard history, file shelf, visualizer and more. The visualizer can fill the whole screen: the button is at the bottom right of its page. Right-click a button for more choices. Choose and arrange them in Settings › Screen Island.")
             tip("bell", "Messages", "The charger, a low battery, the end of the focus timer and new tracks show here for a moment.")
         case .shelf:
             tip("tray.and.arrow.down", "Park a file", "Start dragging a file and the island grows. Drop the file on the left side to keep it there for later.")

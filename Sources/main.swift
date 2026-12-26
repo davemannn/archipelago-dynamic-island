@@ -524,6 +524,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             if !Prefs.shared.screenIsland && color == .red { NSSound.beep() }
             self?.screenIsland.show(.init(symbol: symbol, text: text, color: color))
         }
+        FullVisualizer.shared.changed = { [weak self] in
+            self?.screenIsland.setOpen(false)
+            self?.screenIsland.update()
+            self?.updateVisualizerAwake()
+        }
         live.willOpen = { [weak self] in
             self?.updateWeatherLabel()
             self?.updateCalendarLabel()
@@ -878,6 +883,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     /// While the visualizer is open and music plays, neither the banner nor the Mac's own screen saver starts.
     private func updateVisualizerAwake() {
         let isOpen = (isBarOpen && page == [ID.visualizer]) || (screenIsland.model.isOpen && screenIsland.model.page == .visualizer)
+            || FullVisualizer.shared.isOpen
         let wanted = isOpen && NowPlaying.shared.isPlaying && Prefs.shared.linesAwake
         saver.isBlocked = wanted
         if wanted, visualizerAssertion == nil {

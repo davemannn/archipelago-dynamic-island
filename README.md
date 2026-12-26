@@ -64,13 +64,16 @@ Choose and arrange the buttons in Settings, and pick a theme: Midnight, Night Ci
 They follow the real beat of whatever plays. There are 11 styles, from Siri-like lights to classics in the spirit of
 old music players. Tap to fill the whole Touch Bar, hold with one finger for styles, and with two for colours.
 
+On the dynamic island they also go **full screen**. Move the pointer for the music controls, which fade away again by
+themselves. Space plays and pauses, ← → change the song, ↑ ↓ change the style, and esc leaves.
+
 ![Six animated music visualizers: Bars, Scope, Ocean Mist, Fire Storm, Alchemy and Battery](docs/visualizers.gif)
 
 ### Name banners
 
-Your name or any text, in eight moving street-art and cyberpunk styles. Hold for styles, or with two fingers for colours. It doubles as a Touch Bar screen saver.
+Your name or any text, in 11 moving styles: liquid chrome, aurora, split-flap, hologram, synthwave, brutalist, blood bath and a few cyberpunk classics. Hold for styles, or with two fingers for colours. It doubles as a Touch Bar screen saver.
 
-![Eight banner styles: Night City, Neon sign, Code rain, Glitch, 8-bit, Bubble, Tag and Stickers](docs/banners.png)
+![11 animated banner styles: Liquid chrome, Aurora, Split-flap, Hologram, Synthwave, Brutalist, Blood bath, Night City, Code rain, Glitch and 8-bit](docs/banners.gif)
 
 ## Install
 

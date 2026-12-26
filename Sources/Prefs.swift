@@ -205,6 +205,16 @@ private func loadSlots() -> [WidgetSlot] {
     return slots
 }
 
+/// Whoever used a style that is gone gets the first new one, in its own colours.
+private func renewBanner(_ key: String, _ fallback: String) -> String {
+    let store = UserDefaults.standard
+    if let style = store.string(forKey: "bannerStyle"), BannerStyle(rawValue: style) == nil {
+        store.set(BannerStyle.chrome.rawValue, forKey: "bannerStyle")
+        store.set(BannerPaint.original.rawValue, forKey: "bannerPaint")
+    }
+    return load(key, fallback)
+}
+
 @MainActor
 final class Prefs: ObservableObject {
     static let shared = Prefs()
@@ -276,8 +286,8 @@ final class Prefs: ObservableObject {
 
     // Banner. An empty text means the name of the Mac's user.
     @Published var bannerText = load("bannerText", "") { didSet { save("bannerText", bannerText) } }
-    @Published var bannerStyle = load("bannerStyle", BannerStyle.cyber.rawValue) { didSet { save("bannerStyle", bannerStyle) } }
-    @Published var bannerPaint = load("bannerPaint", BannerPaint.cyber.rawValue) { didSet { save("bannerPaint", bannerPaint) } }
+    @Published var bannerStyle = renewBanner("bannerStyle", BannerStyle.chrome.rawValue) { didSet { save("bannerStyle", bannerStyle) } }
+    @Published var bannerPaint = renewBanner("bannerPaint", BannerPaint.original.rawValue) { didSet { save("bannerPaint", bannerPaint) } }
     @Published var bannerSpeed = load("bannerSpeed", 45.0) { didSet { save("bannerSpeed", bannerSpeed) } }
     @Published var bannerLeet = load("bannerLeet", false) { didSet { save("bannerLeet", bannerLeet) } }
 

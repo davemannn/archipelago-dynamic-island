@@ -185,6 +185,10 @@ final class ScreenIsland {
             panel = nil
             return
         }
+        if FullVisualizer.shared.isOpen {    // nothing on top of that
+            panel?.orderOut(nil)
+            return
+        }
         let hasContent = NowPlaying.shared.player != nil || Live.shared.focusEnd != nil
             || Live.shared.notice != nil || model.isOfferingDrop
         isFullScreen = FullScreen.isOn(Self.screen)
@@ -565,7 +569,10 @@ struct IslandView: View {
         case .controls: page("Brightness and sound") { ControlsPage(ink: ink) } extra: {}
         case .stats:
             page("System stats") { StatsPage(ink: ink) } extra: { Button("Activity Monitor") { live.perform(.memory) } }
-        case .visualizer: page("Visualizer") { VisualizerBox() } extra: { StyleMenu() }
+        case .visualizer: page("Visualizer") { VisualizerBox() } extra: {
+                StyleMenu()
+                IslandButton(symbol: "arrow.up.left.and.arrow.down.right", label: "Full screen", color: ink) { FullVisualizer.shared.open() }
+            }
         default: open
         }
     }
@@ -812,7 +819,7 @@ struct PressStyle: ButtonStyle {
 }
 
 /// Exists only while the island is open, so its one-second updates stop when it closes.
-private struct Progress: View {
+struct Progress: View {
     @ObservedObject var music: NowPlaying
     let tint: Color
     let ink: Color
