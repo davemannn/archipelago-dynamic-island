@@ -18,6 +18,8 @@ private struct IslandField: View {
                 .accessibilityLabel(prompt)
         }
         .padding(.horizontal, 11).frame(height: 32)
+        // The hint and the selection follow the theme, not the Mac's own light or dark mode.
+        .environment(\.colorScheme, (NSColor(ink).usingColorSpace(.sRGB)?.brightnessComponent ?? 1) > 0.5 ? .dark : .light)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ink.opacity(0.09)))
         .onAppear { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { isTyping = true } }
     }

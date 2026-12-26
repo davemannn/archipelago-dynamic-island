@@ -14,6 +14,7 @@ at the top of any Mac, with or without a notch. Native Swift. No Electron. No Xc
 ![Swift](https://img.shields.io/badge/Swift-native-orange)
 [![MIT License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Contributions welcome](https://img.shields.io/badge/contributions-welcome-ff69b4)](CONTRIBUTING.md)
+[![Sponsor](https://img.shields.io/badge/sponsor-%E2%99%A5-db61a2)](https://github.com/sponsors/davemannn)
 
 [Install](#install) · [Features](#features) · [The story](#the-story) · [How it works](#how-it-works) · [Contribute](#contribute) · [FAQ](#faq)
 
@@ -55,6 +56,8 @@ Move the pointer to the top middle of the screen and it opens.
 | **Quiet mode** | Messages wait during a full-screen video and come back as one |
 | **More** | Dock apps, brightness and volume, sound output, calendar, weather, keep awake |
 
+![New on the island: lyrics with a glow, a Join button for meetings, eyes, a to-do list, quick maths and Claude Code sessions](docs/extras.png)
+
 **A little life.** While nothing plays, the closed island can show the time, weather, battery and more, or a pair of eyes
 that follow your pointer and blink. While music plays, its edge can glow with the beat in the colours of the album cover.
 
@@ -84,6 +87,8 @@ old music players. Tap to fill the whole Touch Bar, hold with one finger for sty
 
 On the dynamic island they also go **full screen**, drawn by the graphics chip at your display's own resolution, 60 times a second. Move the pointer for the music controls, which fade away again by
 themselves. Space plays and pauses, ← → change the song, ↑ ↓ change the style, L shows the lyrics, and esc leaves.
+
+![Lyrics over a full-screen visualizer, with the word being sung lit up](docs/lyrics.png)
 
 ![Six animated music visualizers: Bars, Scope, Ocean Mist, Fire Storm, Alchemy and Battery](docs/visualizers.gif)
 
@@ -183,7 +188,8 @@ Everything is Swift, AppKit and SwiftUI, plus one small Objective-C helper. Ther
 | 4. Feel the beat | A Core Audio tap feeds an FFT, and a beat finder turns that into a few numbers | [`Beat.swift`](Sources/Beat.swift) |
 | 5. Paint it | Visualizers write pixels straight into a small picture, 30 times a second | [`Visualizer.swift`](Sources/Visualizer.swift), [`Lines.swift`](Sources/Lines.swift) |
 | 6. Hold and slide | One gesture handles taps, holds and swipes, so they never compete | [`Hold.swift`](Sources/Hold.swift) |
-| 7. Remember your choices | Settings, layout editor and live previews share one store | [`Prefs.swift`](Sources/Prefs.swift), [`SettingsWindow.swift`](Sources/SettingsWindow.swift) |
+| 7. Sing along | Timed lyrics are matched to the song, and one timer waits for the next line or word | [`Lyrics.swift`](Sources/Lyrics.swift), [`LyricsView.swift`](Sources/LyricsView.swift) |
+| 8. Remember your choices | Settings, layout editor and live previews share one store | [`Prefs.swift`](Sources/Prefs.swift), [`SettingsWindow.swift`](Sources/SettingsWindow.swift) |
 
 Showing a Touch Bar outside the active app and reading what other apps play needs **private Apple APIs**. That's why
 Archipelago can't be in the App Store, and why a macOS update may break something. Please report it when that happens.
@@ -202,6 +208,11 @@ set, theme or widget. Great places to start:
 Found a bug or have an idea? [Open an issue](https://github.com/davemannn/archipelago-dynamic-island/issues/new/choose).
 If you like it, a ⭐ helps other people find it.
 
+## Sponsor
+
+Archipelago is free and stays free. If it makes your day a little nicer, you can
+[sponsor its development on GitHub](https://github.com/sponsors/davemannn). It pays for time to fix, test and add islands.
+
 ## FAQ
 
 **Does it work without a notch?** Yes. The island hangs from the top edge of the screen. On a notch it grows around the camera.
@@ -212,6 +223,11 @@ If you like it, a ⭐ helps other people find it.
 
 **Which Macs is it tested on?** So far a 2019 Intel MacBook Pro with Touch Bar on macOS 15. The code also compiles for
 Apple silicon, and the notch layout has only been tried in the preview. Reports from other Macs are very welcome.
+
+**Can it show lyrics?** Yes. Turn them on in Settings › Extras. Not every song has timed lyrics, and videos with a longer
+intro may need a nudge with [ and ].
+
+**Can it answer Claude Code for me?** No. It shows which session is waiting and takes you there with one click.
 
 **Does it work with YouTube?** Yes. It shows what a browser is playing, just like Music and Spotify.
 

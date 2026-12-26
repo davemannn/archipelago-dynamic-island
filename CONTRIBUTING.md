@@ -23,13 +23,20 @@ No Touch Bar? The screen island, the settings and the previews work on every Mac
 
 **A new theme:** add a line to the list in `Sources/Theme.swift`.
 
+**New eyes:** add a case to `EyeKind` and draw it in `Sources/Eyes.swift`.
+
+**Something new for the closed island:** add a case to `ClosedSlot` in `Sources/ClosedSlot.swift`, with a fixed width.
+
+**A unit or a meeting service:** the lists are in `Sources/Maths.swift` and `Sources/Meetings.swift`.
+
 **A new widget:** add a case to `Widget` in `Sources/Prefs.swift`. The compiler then points out every place that needs it.
 
 ## House rules
 
 - **Native only.** Swift and Apple's frameworks: no Electron and no third-party packages.
 - **Quiet.** Prefer notifications to timers. Nothing polls more often than every 2 seconds, except what is moving on screen.
-- **Private.** Clipboard history stays in memory, and skips what is marked as secret. Nothing goes online unless the user chose it.
+- **Private.** Clipboard history stays in memory, and skips what is marked as secret. Nothing goes online unless the user chose it, and
+  whatever does is listed under "What goes online" in the README.
 - **Always a way out.** The esc button stays first on the main page.
 - **Never a blank button.** Every icon has a fallback text, and icon-only buttons have an accessibility label.
 - **Plain words.** Write interface texts the way you'd explain them to a friend.
