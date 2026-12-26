@@ -8,6 +8,7 @@ struct Sound {
     var low = 0.0, mid = 0.0, high = 0.0
     var isKick = false           // a bass drum just hit
     var isSnare = false          // or something brighter
+    var picture = SoundPicture()
     var all: Double { max(low, mid, high) }
     /// Spread over any number of lines, from bass to treble.
     func band(_ index: Int) -> Double { [low, mid, high][index % 3] }
@@ -89,6 +90,7 @@ private final class Ear {
     private var tap = AudioObjectID(kAudioObjectUnknown), device = AudioObjectID(kAudioObjectUnknown)
     private var reader: AudioDeviceIOProcID?
     private var finder = BeatFinder(rate: 48_000)
+    private var spectrum: SpectrumReader?
     private var lastSent = 0.0
     private var waiting = Sound()
 
@@ -117,6 +119,7 @@ private final class Ear {
                                                    mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
             AudioObjectGetPropertyData(device, &place, 0, nil, &size, &rate)
             finder = BeatFinder(rate: rate > 0 ? rate : 48_000)
+            spectrum = SpectrumReader(rate: rate > 0 ? rate : 48_000)
             let made = AudioDeviceCreateIOProcIDWithBlock(&reader, device, queue) { [weak self] _, input, _, _, _ in
                 self?.read(input, heard)
             }
@@ -131,15 +134,18 @@ private final class Ear {
         guard let buffer = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input)).last,
               let samples = buffer.mData?.assumingMemoryBound(to: Float.self), buffer.mNumberChannels > 0 else { return }
         let channels = Int(buffer.mNumberChannels)
-        guard let sound = finder.add(samples, count: Int(buffer.mDataByteSize) / 4 / channels, stride: channels), finder.heard else { return }
+        let count = Int(buffer.mDataByteSize) / 4 / channels
+        spectrum?.add(samples, count: count, stride: channels)
+        guard let sound = finder.add(samples, count: count, stride: channels), finder.heard else { return }
         waiting = Sound(low: sound.low, mid: sound.mid, high: sound.high,
                         isKick: sound.isKick || waiting.isKick, isSnare: sound.isSnare || waiting.isSnare)
         let now = CACurrentMediaTime()
         guard now - lastSent > 0.03 else { return }
         lastSent = now
-        let ready = waiting
+        var ready = waiting
+        if let picture = spectrum?.read() { ready.picture = picture }
         waiting = Sound()
-        DispatchQueue.main.async { MainActor.assumeIsolated { heard(ready) } }
+        DispatchQueue.main.async { [ready] in MainActor.assumeIsolated { heard(ready) } }
     }
 
     private func close() {
@@ -151,6 +157,8 @@ private final class Ear {
             AudioHardwareDestroyAggregateDevice(device)
         }
         if #available(macOS 14.2, *), tap != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tap) }
+        spectrum?.close()
+        spectrum = nil
         reader = nil
         device = AudioObjectID(kAudioObjectUnknown)
         tap = AudioObjectID(kAudioObjectUnknown)

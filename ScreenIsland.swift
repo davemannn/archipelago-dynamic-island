@@ -13,6 +13,8 @@ final class Live: ObservableObject {
     @Published var isAwake = false
     @Published var nextEvent: String?
     @Published var notice: Notice?
+    @Published var clips: [String] = []      // in memory only, like the list it comes from
+    @Published var outputSymbol = "hifispeaker.fill"
 
     // Set by the app delegate.
     var toggleFocus: () -> Void = {}
@@ -21,6 +23,13 @@ final class Live: ObservableObject {
     var openSettings: () -> Void = {}
     var previewSaver: () -> Void = {}
     var willOpen: () -> Void = {}
+    var openIslandSettings: () -> Void = {}
+    var copyClip: (String) -> Void = { _ in }
+    var forgetClip: (String) -> Void = { _ in }
+    var useOutput: (SoundOutput) -> Void = { _ in }
+    /// The same as tapping or holding the button on the Touch Bar.
+    var perform: (Widget) -> Void = { _ in }
+    var choices: (Widget) -> HoldContent? = { _ in nil }
     var notify: (_ symbol: String, _ text: String, _ color: Color?) -> Void = { _, _, _ in }
 }
 
@@ -28,7 +37,12 @@ final class Live: ObservableObject {
 final class IslandModel: ObservableObject {
     @Published var isOpen = false
     @Published var size = CGSize(width: 90, height: 5)
-    @Published var showsShelf = false
+    @Published var page = IslandPage.home
+    var showsShelf: Bool {
+        get { page == .shelf }
+        set { page = newValue ? .shelf : .home }
+    }
+    func show(_ page: IslandPage) { withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { self.page = page } }
     @Published var isOfferingDrop = false    // a file is being dragged somewhere
     @Published var isSettled = false         // open, and done moving
     @Published var isDropTarget = false      // and it is over the island now
@@ -145,6 +159,15 @@ final class ScreenIsland {
     private var noticeEnd: DispatchWorkItem?
     private var openCheck: Timer?
     private var staysUntil = Date.distantPast
+    private var isMenuOpen = false           // a right-click menu may reach outside the island
+
+    init() {
+        for (name, isOpen) in [(NSMenu.didBeginTrackingNotification, true), (NSMenu.didEndTrackingNotification, false)] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.isMenuOpen = isOpen }
+            }
+        }
+    }
 
     /// Follows the settings and whatever is happening. Safe to call often.
     func update() {
@@ -187,7 +210,9 @@ final class ScreenIsland {
         openCheck?.invalidate()
         openCheck = nil
         if open {
-            if Shelf.shared.items.isEmpty && !model.isDropTarget { model.showsShelf = false }
+            // Back to the first page, but files on the shelf and a running visualizer stay.
+            let stays = model.page == .visualizer || (model.page == .shelf && (!Shelf.shared.items.isEmpty || model.isDropTarget))
+            if !stays { model.page = .home }
             // Dragging can hide the pointer leaving, so also look once a second while open.
             let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.closeIfPointerLeft() }
@@ -254,7 +279,7 @@ final class ScreenIsland {
     }
 
     private func closeIfPointerLeft() {
-        guard staysUntil < Date(), let panel, NSEvent.pressedMouseButtons == 0,
+        guard staysUntil < Date(), !isMenuOpen, let panel, NSEvent.pressedMouseButtons == 0,
               !panel.frame.insetBy(dx: -1, dy: -1).contains(NSEvent.mouseLocation) else { return }
         model.isDropTarget = false
         setOpen(false)
@@ -325,7 +350,7 @@ final class ScreenIsland {
             // One point of slack, because the pointer can rest on the very top edge.
             let isInside = panel.frame.insetBy(dx: -1, dy: -1).contains(NSEvent.mouseLocation)
             // Keep the shelf in place while something is dragged off it.
-            if !isInside && NSEvent.pressedMouseButtons != 0 { return }
+            if !isInside && (NSEvent.pressedMouseButtons != 0 || self.isMenuOpen) { return }
             self.setOpen(isInside)
         }
         hoverCheck = work
@@ -422,7 +447,7 @@ struct IslandView: View {
             LinearGradient(colors: [Color(nsColor: look.top), Color(nsColor: look.bottom)],
                            startPoint: .top, endPoint: .bottom)
             if model.isOpen {
-                Group { if model.showsShelf && prefs.shelf { shelfPage } else { open } }
+                Group { pageView }.id(model.page)
                     .padding(.top, model.topInset)
                     .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
             } else {
@@ -483,6 +508,31 @@ struct IslandView: View {
 
     // MARK: Open
 
+    @ViewBuilder private var pageView: some View {
+        switch model.page {
+        case .shelf where prefs.shelf: shelfPage
+        case .clips:
+            page("Clipboard history") { ClipGrid(ink: ink) } extra: {
+                if live.clips.count > 1 {
+                    Button("Copy all") { live.copyClip(live.clips.reversed().joined(separator: "\n")) }
+                        .help("Copies everything in the list as one text, oldest first")
+                }
+                if !live.clips.isEmpty { Button("Clear") { live.clips.forEach(live.forgetClip) } }
+            }
+        case .apps: page("Dock") { AppGrid(ink: ink) } extra: {}
+        case .controls: page("Brightness and sound") { ControlsPage(ink: ink) } extra: {}
+        case .stats:
+            page("System stats") { StatsPage(ink: ink) } extra: { Button("Activity Monitor") { live.perform(.memory) } }
+        case .visualizer: page("Visualizer") { VisualizerBox() } extra: { StyleMenu() }
+        default: open
+        }
+    }
+
+    private func page<V: View, E: View>(_ title: String, @ViewBuilder _ contents: @escaping () -> V,
+                                        @ViewBuilder extra: @escaping () -> E) -> some View {
+        IslandPageView(model: model, title: title, ink: ink, contents: contents, extra: extra)
+    }
+
     @ViewBuilder private var open: some View {
         if music.player == nil { idle } else { player }
     }
@@ -490,11 +540,15 @@ struct IslandView: View {
     /// Nothing is playing, so the name gets the whole wall. Tap it for another style.
     private var idle: some View {
         VStack(spacing: 10) {
-            if prefs.screenBanner {
-                Banner(isMoving: model.isSettled).frame(height: Self.bannerHeight).transition(.opacity)
-            } else {
-                clock.frame(height: Self.bannerHeight).transition(.opacity)
+            Group {
+                switch prefs.islandIdle {
+                case .banner: Banner(isMoving: model.isSettled)
+                case .visualizer: VisualizerBox()
+                case .clips where !live.clips.isEmpty: ClipGrid(ink: ink)
+                default: clock
+                }
             }
+            .frame(height: Self.bannerHeight).transition(.opacity)
             tools
         }
         .padding(.horizontal, 28)
@@ -521,8 +575,9 @@ struct IslandView: View {
     }
 
     private var player: some View {
-        HStack(alignment: .center, spacing: 18) {
-            artwork(side: 104, radius: 14)
+        VStack(spacing: 8) {
+          HStack(alignment: .center, spacing: 18) {
+            artwork(side: 100, radius: 14)
                 .background {
                     if prefs.screenGlow, model.isSettled, let art = music.art {
                         Image(nsImage: art).resizable().blur(radius: 28).opacity(0.55).scaleEffect(1.25).transition(.opacity)
@@ -555,8 +610,9 @@ struct IslandView: View {
                     control("forward.fill", "Next track", 14) { music.next() }
                 }
                 .frame(maxWidth: .infinity)
-                tools
             }
+          }
+          tools
         }
         .padding(.horizontal, 30)
         .padding(.top, 12)
@@ -630,37 +686,7 @@ struct IslandView: View {
         .help(shelf.items.isEmpty ? "Choose files and send them with AirDrop" : "Send everything on the shelf with AirDrop")
     }
 
-    private var tools: some View {
-        HStack(spacing: 12) {
-            if let battery = live.battery {
-                Label { Text(SystemStats.pad("\(battery.percent)%", to: 4)).monospacedDigit() } icon: {
-                    Image(systemName: battery.isPluggedIn ? "bolt.fill" : "battery.75").frame(width: 18)
-                }
-                    .fixedSize()
-                    .foregroundStyle(battery.isPluggedIn ? .green
-                        : battery.percent <= lowBatteryPercent ? .red : ink.opacity(0.7))
-            }
-            StatsLabel(showsHeat: music.player == nil)      // no room for it beside the player
-            if let event = live.nextEvent {
-                Button { live.openCalendar() } label: { Label(event, systemImage: "calendar") }
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-            if prefs.shelf {
-                control(shelf.items.isEmpty ? "tray" : "tray.full.fill", "File shelf", 13) {
-                    model.showsShelf = true
-                }
-            }
-            control("timer", live.focusEnd == nil ? "Start focus timer" : "Stop focus timer", 13,
-                    isOn: live.focusEnd != nil) { live.toggleFocus() }
-            control(live.isAwake ? "cup.and.saucer.fill" : "cup.and.saucer", "Keep the Mac awake", 13,
-                    isOn: live.isAwake) { live.toggleAwake() }
-            control("gearshape", "Settings", 13) { live.openSettings() }
-        }
-        .buttonStyle(.plain)
-        .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(ink.opacity(0.7))
-    }
+    private var tools: some View { IslandTools(model: model, ink: ink) }
 
     private func control(_ symbol: String, _ label: String, _ size: CGFloat, isOn: Bool = false,
                          _ action: @escaping () -> Void) -> some View {
@@ -740,20 +766,6 @@ struct PressStyle: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.82 : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.6), value: configuration.isPressed)
-    }
-}
-
-/// Exists only while the island is open, like the progress bar, so it costs nothing when closed.
-private struct StatsLabel: View {
-    let showsHeat: Bool
-    @ObservedObject private var stats = SystemStats.shared
-    var body: some View {
-        // The text keeps its length, so the buttons beside it stay where they are.
-        Label([stats.cpuText, stats.usedText + " GB", showsHeat ? stats.heatText : nil]
-            .compactMap { $0 }.joined(separator: "  "), systemImage: "cpu")
-            .monospacedDigit().contentTransition(.numericText())
-            .animation(.easeOut(duration: 0.3), value: stats.cpu)
-            .lineLimit(1).fixedSize()
     }
 }
 

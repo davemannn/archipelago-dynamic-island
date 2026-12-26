@@ -253,6 +253,7 @@ enum Icons {
     static let calendar = Icon("calendar", fallback: "", label: "Next event")
 
     static let banner = Icon("paintbrush.pointed.fill", fallback: "Banner", label: "Name banner")
+    static let visualizer = Icon("waveform.path", fallback: "∿", label: "Visualizer")
     static let shelf = Icon("tray", fallback: "Shelf", label: "File shelf")
     static let shelfFull = Icon("tray.full", fallback: "Shelf", label: "File shelf")
     static let airDrop = Icon("dot.radiowaves.left.and.right", fallback: "", label: "Send with AirDrop")
@@ -319,6 +320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         static let airDrop = NSTouchBarItem.Identifier("local.touchisland.airdrop")
         static let saver = NSTouchBarItem.Identifier("local.touchisland.saver")
         static let system = NSTouchBarItem.Identifier("local.touchisland.system")
+        static let visualizer = NSTouchBarItem.Identifier("local.touchisland.visualizerpage")
         static let lines = NSTouchBarItem.Identifier("local.touchisland.lines")
         static let mute = NSTouchBarItem.Identifier("local.touchisland.mute")
 
@@ -357,13 +359,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     private let saver = Saver()
     private var pageBeforeSaver: (items: [NSTouchBarItem.Identifier]?, wasOpen: Bool)?
     private var awakeEnd: Timer?
+    private var visualizerAssertion: IOPMAssertionID?
 
     private var stats: SystemStats { .shared }
     private var theme: Theme { Themes.shared.current }
     private var focusEnd: Date? { didSet { Live.shared.focusEnd = focusEnd; screenIsland.update() } }
     private var ticker: Timer?
     private var focusTicker: Timer?
-    private var clips: [String] = []     // memory only, never written to disk
+    private var clips: [String] = [] { didSet { Live.shared.clips = clips } }     // memory only, never written to disk
     private var calendarText = ""
     private var clipboardCount = NSPasteboard.general.changeCount
     private var battery = BatteryStatus.read() { didSet { Live.shared.battery = battery } }
@@ -500,11 +503,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             self?.screenIsland.setOpen(false)
             SettingsWindow.show()
         }
+        live.openIslandSettings = { [weak self] in
+            self?.screenIsland.setOpen(false)
+            SettingsWindow.show(.screen)
+        }
+        live.copyClip = { text in
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
+        live.forgetClip = { [weak self] text in self?.clips.removeAll { $0 == text } }
+        live.useOutput = { [weak self] in self?.use($0) }
+        live.perform = { [weak self] in self?.perform($0) }
+        live.choices = { [weak self] in self?.choices(for: $0) }
+        outputChanged()
         live.notify = { [weak self] symbol, text, color in
             if !Prefs.shared.screenIsland && color == .red { NSSound.beep() }
             self?.screenIsland.show(.init(symbol: symbol, text: text, color: color))
         }
         live.willOpen = { [weak self] in
+            self?.updateWeatherLabel()
             self?.updateCalendarLabel()
             NowPlaying.shared.readCurrentDetails()   // corrects the position after seeking elsewhere
         }
@@ -539,7 +556,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     }
 
     @objc private func prefsChanged() {
-        clips = Array(clips.prefix(Prefs.shared.maxClips))
+        if clips.count > Prefs.shared.maxClips { clips = Array(clips.prefix(Prefs.shared.maxClips)) }
         widths.forEach { $0.limit.constant = $0.widget.width }
         mediaView.update()
         dressButtons()
@@ -553,6 +570,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         // The banner follows its own settings, so leave it running.
         if saver.isRunning || (isBarOpen && page == [ID.banner]) { return }
         refresh()
+        if isBarOpen, page == [ID.visualizer] { show([ID.visualizer], fullWidth: true, from: nil); return }
         if isBarOpen { showMain(animated: false) }
     }
 
@@ -593,6 +611,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             }
         case ID.lines:
             let lines = LinesView()
+            lines.tapped = { [weak self] in self?.openVisualizer() }
+            lines.hold = { Self.styleChoices() }
             // All the room that is left. macOS doesn't stretch items, so measure the others. If something
             // turns out wider, macOS leaves the lines out first.
             let used = touchBar.defaultItemIdentifiers.filter { !$0.rawValue.hasPrefix(ID.lines.rawValue) }
@@ -606,6 +626,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             lines.heightAnchor.constraint(equalToConstant: 30).isActive = true
             item.view = lines
             item.visibilityPriority = .low
+        case ID.visualizer:
+            let lines = LinesView()
+            lines.isExpanded = true
+            lines.tapped = { [weak self] in self?.closePage() }
+            lines.hold = { Self.styleChoices() }
+            lines.widthAnchor.constraint(equalToConstant: 1085).isActive = true
+            lines.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            item.view = lines
         case ID.back:
             item.view = iconButton(Icons.back, #selector(closePage))
         case ID.scroll:
@@ -687,16 +715,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         case .awake: return awakeButton
         case .calendar: return calendarButton
         case .weather: return weatherButton
+        case .visualizer: return iconButton(Icons.visualizer, #selector(openVisualizer), as: .visualizer) { Self.styleChoices() }
         case .output:
             let icon = SoundOutput.current.map { Icons.output($0.symbol) } ?? Icons.output(Widget.output.symbol)
-            return iconButton(icon, #selector(nextOutput), as: .output) { [weak self] in
-                let current = SoundOutput.current
-                return .choices(SoundOutput.all.map { output in
-                    HoldChoice(title: output.name, image: Icons.output(output.symbol).image, isCurrent: output == current) {
-                        self?.use(output)
-                    }
-                })
-            }
+            return iconButton(icon, #selector(nextOutput), as: .output) { [weak self] in self?.outputChoices() }
         case .status:
             let view = StatusView()
             statusView = view
@@ -849,6 +871,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
 
     // MARK: Screen saver
 
+    /// While the visualizer is open and music plays, neither the banner nor the Mac's own screen saver starts.
+    private func updateVisualizerAwake() {
+        let isOpen = (isBarOpen && page == [ID.visualizer]) || (screenIsland.model.isOpen && screenIsland.model.page == .visualizer)
+        let wanted = isOpen && NowPlaying.shared.isPlaying && Prefs.shared.linesAwake
+        saver.isBlocked = wanted
+        if wanted, visualizerAssertion == nil {
+            var assertion = IOPMAssertionID(0)
+            if IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                           "Archipelago visualizer" as CFString, &assertion) == kIOReturnSuccess { visualizerAssertion = assertion }
+        } else if !wanted, let assertion = visualizerAssertion {
+            IOPMAssertionRelease(assertion)
+            visualizerAssertion = nil
+        }
+    }
+
     private func startSaver() {
         pageBeforeSaver = (page, isBarOpen)
         openPage([ID.saver], fullWidth: true, back: false)
@@ -860,7 +897,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         pageBeforeSaver = nil
         if before?.wasOpen == true {
             if let items = before?.items, items != [ID.saver] {
-                openPage(items, fullWidth: items == [ID.banner])
+                openPage(items, fullWidth: items == [ID.banner] || items == [ID.visualizer], back: items != [ID.visualizer])
             } else {
                 openIsland()
             }
@@ -896,6 +933,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         openPage([ID.dockPage])
         afterOpening { [weak self] in self?.dockPage.reload() }
     }
+    @objc private func openVisualizer() { openPage([ID.visualizer], fullWidth: true, back: false) }
+
+    private static func styleChoices() -> HoldContent {
+        .choices(LineStyle.allCases.map { style in
+            HoldChoice(title: style.name, isCurrent: style == Prefs.shared.linesStyle) { Prefs.shared.linesStyle = style }
+        })
+    }
+
     @objc private func openBanner() { openPage([ID.banner], fullWidth: true) }
 
     // MARK: Shelf
@@ -960,6 +1005,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         stats.read(details: showsDetails)
         updateSystemLabel()
         if let systemPage, systemPage.window != nil { systemPage.update() }
+        updateVisualizerAwake()
         if SystemTouchBar.isAvailable { saver.check() }
         updateTray()
         checkClipboard()
@@ -1056,6 +1102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
 
     /// The button's icon shows where the sound goes, also after a change made elsewhere.
     private func outputChanged() {
+        Live.shared.outputSymbol = SoundOutput.current?.symbol ?? Widget.output.symbol
         guard isBarOpen, let bar, let button = bar.itemIdentifiers.first(where: { $0.rawValue.hasPrefix(ID.widget(.output).rawValue + "#") })
             .flatMap({ bar.item(forIdentifier: $0)?.view as? BarButton }), let output = SoundOutput.current else { return }
         Icons.output(output.symbol).show(on: button)
@@ -1066,7 +1113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
 
     private func updateWeatherLabel() {
         let place = Prefs.shared.slots.first { $0.widget == .weather }?.place
-        guard place != .off else { return }
+        guard place != .off || Prefs.shared.islandTools.contains(.weather) else { return }
         let weather = Weather.shared
         weather.updateIfNeeded { [weak self] in self?.updateWeatherLabel() }
         let text = Prefs.shared.city.isEmpty ? "Choose city" : weather.temperature.map { "\($0)°" } ?? "–°"
@@ -1074,7 +1121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     }
 
     @objc private func openWeather() {
-        if Prefs.shared.city.isEmpty { SettingsWindow.show(); return }
+        if Prefs.shared.city.isEmpty { SettingsWindow.show(SystemTouchBar.isAvailable ? .status : .screen); return }
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.weather") {
             NSWorkspace.shared.openApplication(at: url, configuration: .init(), completionHandler: nil)
         }
@@ -1339,6 +1386,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         try? process.run()
     }
 
+    // MARK: For the screen island
+
+    private func perform(_ widget: Widget) {
+        switch widget {
+        case .battery: openBatterySettings()
+        case .weather: openWeather()
+        case .output: nextOutput()
+        case .memory: openActivityMonitor()
+        case .custom: widget.custom?.run()
+        default: break
+        }
+    }
+
+    private func choices(for widget: Widget) -> HoldContent? {
+        if let button = widths.first(where: { $0.widget == widget })?.button { return button.hold?() }
+        switch widget {
+        case .visualizer: return Self.styleChoices()
+        case .output: return outputChoices()
+        case .custom: return widget.custom.map(\.choices) ?? nil
+        default: return nil                  // these open a page with everything in it
+        }
+    }
+
+    private func outputChoices() -> HoldContent {
+        let current = SoundOutput.current
+        return .choices(SoundOutput.all.map { output in
+            HoldChoice(title: output.name, image: Icons.output(output.symbol).image, isCurrent: output == current) { [weak self] in
+                self?.use(output)
+            }
+        })
+    }
+
     // MARK: Press and hold
 
     private func addHolds() {
@@ -1387,7 +1466,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         weatherButton.hold = {
             .choices([HoldChoice(title: "°C", isCurrent: !Prefs.shared.fahrenheit) { Prefs.shared.fahrenheit = false },
                       HoldChoice(title: "°F", isCurrent: Prefs.shared.fahrenheit) { Prefs.shared.fahrenheit = true },
-                      HoldChoice(title: "Change city…") { SettingsWindow.show(.status) }])
+                      HoldChoice(title: "Change city…") { SettingsWindow.show(SystemTouchBar.isAvailable ? .status : .screen) }])
         }
         shelfButton.hold = {
             guard !Shelf.shared.items.isEmpty else { return nil }

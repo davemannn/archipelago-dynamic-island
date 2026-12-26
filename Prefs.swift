@@ -4,12 +4,12 @@ import AppKit
 /// Something that can sit on the Touch Bar.
 enum Widget: Hashable, Identifiable {
     case media, previous, next, timer, memory, clips, apps, dock
-    case banner, shelf, battery, awake, calendar, controls, status, weather, output
+    case banner, shelf, battery, awake, calendar, controls, status, weather, output, visualizer
     case custom(String)          // one of the user's own, by its id
 
     static let builtIn: [Widget] = [
         .media, .previous, .next, .timer, .memory, .clips, .apps, .dock,
-        .banner, .shelf, .battery, .awake, .calendar, .controls, .status, .weather, .output,
+        .banner, .shelf, .battery, .awake, .calendar, .controls, .status, .weather, .output, .visualizer,
     ]
 
     /// The name used in the saved layout.
@@ -51,6 +51,7 @@ enum Widget: Hashable, Identifiable {
         case .status: return "Status (clock, Wi-Fi, battery)"
         case .weather: return "Weather"
         case .output: return "Sound output"
+        case .visualizer: return "Visualizer"
         case .custom: return custom?.name ?? "Button"
         }
     }
@@ -60,6 +61,7 @@ enum Widget: Hashable, Identifiable {
         case .apps: return "Dock button"
         case .dock: return "Dock icons"
         case .controls: return "Bright. + volume"
+        case .clips: return "Clipboard"
         case .status: return "Status"
         default: return name
         }
@@ -84,6 +86,7 @@ enum Widget: Hashable, Identifiable {
         case .status: return "clock"
         case .weather: return "cloud.sun"
         case .output: return "hifispeaker.fill"
+        case .visualizer: return "waveform.path"
         case .custom: return custom?.shownSymbol ?? "questionmark"
         }
     }
@@ -92,7 +95,7 @@ enum Widget: Hashable, Identifiable {
         switch self {
         case .media, .next, .timer, .memory, .clips, .apps, .output: return .main
         case .banner, .shelf, .battery, .awake, .calendar, .controls, .status, .custom: return .more
-        case .previous, .dock, .weather: return .off
+        case .previous, .dock, .weather, .visualizer: return .off
         }
     }
 
@@ -111,6 +114,7 @@ enum Widget: Hashable, Identifiable {
         case .controls: return .systemYellow
         case .weather: return .systemCyan
         case .output: return .systemMint
+        case .visualizer: return .systemPurple
         case .custom(let id):
             // Each of the user's own buttons keeps the same colour.
             let colors: [NSColor] = [.systemBlue, .systemPurple, .systemOrange, .systemTeal, .systemPink, .systemGreen]
@@ -138,6 +142,7 @@ enum Widget: Hashable, Identifiable {
         case .status: return "Date, clock, Wi-Fi and battery. Hold for their settings."
         case .weather: return "Tap to open Weather. Hold to change the unit or the city."
         case .output: return "Tap to send sound to the next device. Hold and slide to pick one."
+        case .visualizer: return "Your song across the whole width. Tap it to go back, hold it to choose another one."
         case .custom: return "Your own button. Hold it for more."
         }
     }
@@ -146,7 +151,7 @@ enum Widget: Hashable, Identifiable {
     @MainActor var width: CGFloat {
         switch self {
         case .media: return CGFloat(Prefs.shared.mediaWidth)
-        case .previous, .next, .clips, .apps, .banner, .output: return 44
+        case .previous, .next, .clips, .apps, .banner, .output, .visualizer: return 44
         case .shelf: return 60
         case .timer: return 98
         case .memory: return SystemStats.buttonWidth
@@ -220,6 +225,8 @@ final class Prefs: ObservableObject {
     @Published var linesTyping = load("linesTyping", true) { didSet { save("linesTyping", linesTyping) } }
     @Published var linesMusic = load("linesMusic", true) { didSet { save("linesMusic", linesMusic) } }
     @Published var linesBeat = load("linesBeat", true) { didSet { save("linesBeat", linesBeat) } }
+    /// No screen saver while the visualizer is open and something plays.
+    @Published var linesAwake = load("linesAwake", true) { didSet { save("linesAwake", linesAwake) } }
     @Published var linesStyle = LineStyle(rawValue: load("linesStyle", "siri")) ?? .siri { didSet { save("linesStyle", linesStyle.rawValue) } }
     @Published var linesPaint = LinePaint(rawValue: load("linesPaint", "intelligence")) ?? .intelligence { didSet { save("linesPaint", linesPaint.rawValue) } }
 
@@ -285,8 +292,14 @@ final class Prefs: ObservableObject {
     // Screen island
     @Published var screenIsland = load("screenIsland", true) { didSet { save("screenIsland", screenIsland) } }
     @Published var screenIdle = load("screenIdle", true) { didSet { save("screenIdle", screenIdle) } }
-    /// The name banner while nothing plays. Off shows the time and date instead.
-    @Published var screenBanner = load("screenBanner", true) { didSet { save("screenBanner", screenBanner) } }
+    /// While nothing plays. Those who had chosen the name banner in an earlier version keep it.
+    @Published var islandIdle = IslandIdle(rawValue: load("islandIdle", load("screenBanner", false) ? "banner" : "clips")) ?? .clips {
+        didSet { save("islandIdle", islandIdle.rawValue) }
+    }
+    @Published var islandTools = load("islandTools", Widget.islandDefault.map(\.rawValue)).compactMap(Widget.init(rawValue:)) {
+        didSet { save("islandTools", islandTools.map(\.rawValue)) }
+    }
+    @Published var islandColors = load("islandColors", false) { didSet { save("islandColors", islandColors) } }
     @Published var screenHover = load("screenHover", true) { didSet { save("screenHover", screenHover) } }
     @Published var screenGlow = load("screenGlow", true) { didSet { save("screenGlow", screenGlow) } }
     @Published var screenTrackPeek = load("screenTrackPeek", true) { didSet { save("screenTrackPeek", screenTrackPeek) } }

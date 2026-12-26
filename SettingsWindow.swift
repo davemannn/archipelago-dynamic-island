@@ -48,7 +48,7 @@ enum SettingsTab: String, CaseIterable {
     /// The tabs along the top. Without a Touch Bar, the banner and the music settings still
     /// matter for the screen island, so they get tabs of their own.
     @MainActor static var top: [SettingsTab] {
-        SystemTouchBar.isAvailable ? [.general, .look, .screen, .layout] : [.general, .look, .screen, .banner, .music]
+        SystemTouchBar.isAvailable ? [.general, .look, .screen, .layout] : [.general, .look, .screen, .tools, .lines, .banner, .music]
     }
 
     /// The tab along the top that this belongs to.
@@ -144,7 +144,7 @@ struct SettingsView: View {
                 Image(systemName: item.symbol).font(.system(size: 17)).frame(height: 22)
                 Text(item.rawValue).font(.system(size: 11))
             }
-            .frame(width: 100, height: 48)
+            .frame(width: SystemTouchBar.isAvailable ? 100 : 94, height: 48)
             .foregroundStyle(isOn ? Color.accentColor : .secondary)
             .background {
                 if isOn {
@@ -193,7 +193,7 @@ struct SettingsView: View {
     // MARK: Tools
 
     private var tools: some View {
-        previewed { TouchBarPreview(page: .only([.timer, .memory, .clips])) } form: {
+        previewed { preview(.only([.timer, .memory, .clips])) } form: {
             Section { focusTimer }
             Section("System stats") {
                 Picker(selection: $prefs.systemShows) {
@@ -225,26 +225,31 @@ struct SettingsView: View {
 
     private var lines: some View {
         previewed {
-            TouchBarPreview(page: .main)
-            LinesPicture().frame(height: 40).padding(8)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.black))
-                .opacity(prefs.lines ? 1 : 0.35)
-            Text("Type, or drag across the lines, to try them.").font(.caption).foregroundStyle(.secondary)
+            if SystemTouchBar.isAvailable { TouchBarPreview(page: .main) }
+            LinesPicture(isExpanded: true).frame(height: 48).padding(.vertical, 6)
+                .background(.black).clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            Text("Drag across it to try it, or play a song.").font(.caption).foregroundStyle(.secondary)
         } form: {
             Section {
-                Toggle(isOn: $prefs.lines) {
-                    Named("Show live lines", "They fill whatever room is left at the end of the main page, and never push a button off it. If the page is full, there are no lines.")
-                }
-            }
-            Section {
-                Picker(selection: $prefs.linesStyle) {
-                    ForEach(LineStyle.allCases) { Text($0.name).tag($0) }
-                } label: { Text("Style"); Text(prefs.linesStyle.help) }
-                .pickerStyle(.segmented)
+                LabeledContent("Live lines") { styles(LineStyle.modern) }
+                LabeledContent("Player classics") { styles(LineStyle.classics) }
+                Text(prefs.linesStyle.help).font(.caption).foregroundStyle(.secondary)
                 Picker("Colours", selection: $prefs.linesPaint) {
                     ForEach(LinePaint.allCases) { Text($0.name).tag($0) }
                 }
                 .pickerStyle(.segmented)
+            }
+            if SystemTouchBar.isAvailable {
+                Section("Touch Bar") {
+                    Toggle(isOn: $prefs.lines) {
+                        Named("Fill the end of the main page", "They take whatever room is left, and never push a button off the page. If the page is full they don't show, but you can add the Visualizer button under Layout.\n\nTap them to fill the whole Touch Bar, and tap again to go back. Hold to choose another style.")
+                    }
+                }
+            }
+            Section("Movement") {
+                Toggle(isOn: $prefs.linesAwake) {
+                    Named("No screen saver while it's open", "While the visualizer fills the Touch Bar or the island and something plays, the name banner doesn't take over, and the Mac's display stays on without its screen saver.\n\nmacOS still turns the Touch Bar itself off after about 75 seconds without input. Apps can't change that. Any key or touch brings it back.")
+                }
                 Toggle(isOn: $prefs.linesTyping) {
                     Named("Move when I type", "Only that a key went down is noticed. Which key is never looked at or kept. It needs the Accessibility permission to notice typing in other apps.")
                 }
@@ -269,7 +274,20 @@ struct SettingsView: View {
                     }
                 }
             }
-            .disabled(!prefs.lines)
+        }
+    }
+
+    private func styles(_ list: [LineStyle]) -> some View {
+        HStack(spacing: 5) {
+            ForEach(list) { style in
+                let isOn = prefs.linesStyle == style
+                Button { prefs.linesStyle = style } label: {
+                    Text(style.name).font(.system(size: 12, weight: .medium)).fixedSize().foregroundStyle(isOn ? Color.white : .primary)
+                        .padding(.horizontal, 9).frame(height: 26)
+                        .background(Capsule().fill(isOn ? Color.accentColor : .primary.opacity(0.08))).contentShape(Capsule())
+                }
+                .buttonStyle(PressStyle()).help(style.help).accessibilityAddTraits(isOn ? .isSelected : [])
+            }
         }
     }
 
@@ -459,14 +477,26 @@ struct SettingsView: View {
                 Toggle("Show over full-screen apps", isOn: $prefs.screenFullScreen)
             }
             .disabled(!prefs.screenIsland)
+            Section("Buttons") {
+                IslandToolsEditor()
+                Toggle(isOn: $prefs.islandColors) { Named("Coloured icons", "Gives every button on the island its own colour.") }
+                Picker(selection: $prefs.systemShows) {
+                    ForEach(SystemStats.Shows.offered) { Text($0.name).tag($0) }
+                } label: { Named("System stats show", "The same choice as for the Touch Bar button. Click the numbers on the island for all the details.") }
+            }
+            .disabled(!prefs.screenIsland)
             Section("Contents") {
-                Toggle(isOn: $prefs.screenBanner) { Named("Name banner when nothing plays", "When this is off, the time and date show instead.") }
+                Picker(selection: $prefs.islandIdle) {
+                    ForEach(IslandIdle.allCases) { Text($0.name).tag($0) }
+                } label: { Named("When nothing plays, show", "What fills the open island without music. The clipboard history shows the time and date until you copy something.") }
                 Toggle(isOn: $prefs.screenTrackPeek) { Named("Announce new tracks", "Shows the title for a moment when the song changes.") }
                 Toggle("Glow behind the album cover", isOn: $prefs.screenGlow)
                 Toggle(isOn: $prefs.shelf) { Named("File shelf and AirDrop", "Drag a file towards the top of the screen. Drop it on the shelf to keep it at hand, or on the AirDrop box to send it. Nothing is copied or moved.") }
-                if !SystemTouchBar.isAvailable { focusTimer }
             }
             .disabled(!prefs.screenIsland)
+            if !SystemTouchBar.isAvailable && prefs.islandTools.contains(.weather) {
+                Section("Weather") { CityPicker(prefs: prefs) }
+            }
         }
         .formStyle(.grouped)
     }

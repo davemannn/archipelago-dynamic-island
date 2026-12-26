@@ -8,6 +8,7 @@ final class Saver {
     var start: () -> Void = {}
     var stop: () -> Void = {}
     private(set) var isRunning = false
+    var isBlocked = false                    // by the visualizer
     private var monitor: Any?
     private var isPreview = false
 
@@ -28,7 +29,7 @@ final class Saver {
             return
         }
         let limit = Prefs.shared.saverMinutes * 60
-        if limit > 0, idle >= limit, CGDisplayIsAsleep(CGMainDisplayID()) == 0 { begin() }
+        if !isBlocked, limit > 0, idle >= limit, CGDisplayIsAsleep(CGMainDisplayID()) == 0 { begin() }
     }
 
     /// Starts now, from the Settings window.

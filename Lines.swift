@@ -6,6 +6,10 @@ import SwiftUI
 
 enum LineStyle: String, CaseIterable, Identifiable {
     case siri, glow, waves, strings, pulse
+    case bars, scope, ocean, fire, alchemy, battery      // like the old music players
+    static let modern: [LineStyle] = [.siri, .glow, .waves, .strings, .pulse]
+    static let classics: [LineStyle] = [.bars, .scope, .ocean, .fire, .alchemy, .battery]
+    var isPainted: Bool { Self.classics.contains(self) }
     var id: String { rawValue }
     var name: String {
         switch self {
@@ -14,6 +18,12 @@ enum LineStyle: String, CaseIterable, Identifiable {
         case .waves: return "Waves"
         case .strings: return "Strings"
         case .pulse: return "Heartbeat"
+        case .bars: return "Bars"
+        case .scope: return "Scope"
+        case .ocean: return "Ocean Mist"
+        case .fire: return "Fire Storm"
+        case .alchemy: return "Alchemy"
+        case .battery: return "Battery"
         }
     }
     var help: String {
@@ -23,17 +33,24 @@ enum LineStyle: String, CaseIterable, Identifiable {
         case .waves: return "They rise with the song, and with every key."
         case .strings: return "The beat plucks them. So do keys, and a finger across them."
         case .pulse: return "Every beat and every key travels along the line."
+        case .bars: return "The equalizer, with caps that hang and fall."
+        case .scope: return "The sound wave itself, as on an oscilloscope."
+        case .ocean: return "Bass rolls out from the middle, with mist behind it."
+        case .fire: return "The louder the song, the higher it burns."
+        case .alchemy: return "Light that gets stirred, stretched and swallowed again."
+        case .battery: return "Turning petals that charge up with the bass."
         }
     }
     var hasLights: Bool { self == .siri || self == .glow }
 }
 
 enum LinePaint: String, CaseIterable, Identifiable {
-    case intelligence, neon, theme, art
+    case intelligence, classic, neon, theme, art
     var id: String { rawValue }
     var name: String {
         switch self {
         case .intelligence: return "Intelligence"
+        case .classic: return "Classic"
         case .neon: return "Neon"
         case .theme: return "Theme"
         case .art: return "Album cover"
@@ -48,6 +65,7 @@ enum LinePaint: String, CaseIterable, Identifiable {
         let base: NSColor?
         switch self {
         case .neon: return [0x00E6FF, 0xFF2BD6, 0xFCEE0A, 0x8C61FF].map(Self.rgb)
+        case .classic: return [0x2BE04A, 0xF7E325, 0xFF3B22, 0x2F8BFF].map(Self.rgb)
         case .intelligence: base = nil
         case .theme: base = Themes.shared.current.accent
         case .art: base = NowPlaying.shared.tint
@@ -72,6 +90,20 @@ final class LinesView: NSView {
     private let core = CAGradientLayer()             // the bright line in the middle of the lights
     private let coreHolder = CALayer()
     private let fade = CAGradientLayer()
+    private let canvas = CALayer()                   // for the styles that are painted
+    private var painter: Painter?
+    private var painting: Timer?
+    private var latest = SoundPicture()
+    private var latestAt = 0.0
+    private var pushes: [(place: Float, size: Float)] = []       // from keys and fingers
+    /// Fills the whole Touch Bar, or a page of the screen island.
+    var isExpanded = false
+    /// With these, a tap does something, and a hold offers something.
+    var tapped: (() -> Void)?
+    var hold: (() -> HoldContent?)?
+    private var holdTimer: Timer?
+    private enum Finger { case up, down, sliding, holding }
+    private var finger = Finger.up
     private var style = LineStyle.siri
     private var colors: [NSColor] = []
     private var monitors: [Any] = []
@@ -118,6 +150,7 @@ final class LinesView: NSView {
         coreHolder.addSublayer(core)
         coreHolder.compositingFilter = "plusL"
         layer?.addSublayer(coreHolder)
+        layer?.addSublayer(canvas)
         fade.colors = [NSColor.clear, .black, .black, .clear].map(\.cgColor)
         fade.locations = [0, 0.1, 0.9, 1]
         fade.startPoint = CGPoint(x: 0, y: 0.5)
@@ -137,6 +170,9 @@ final class LinesView: NSView {
         monitors = []
         music = nil
         calm?.cancel()
+        holdTimer?.invalidate()
+        painting?.invalidate()
+        painting = nil
         setDrive(.none)
         guard window != nil else { return }
         if Prefs.shared.linesTyping {
@@ -156,14 +192,49 @@ final class LinesView: NSView {
         needsLayout = true
     }
 
-    override func touchesBegan(with event: NSEvent) { touched(event, isNew: true) }
-    override func touchesMoved(with event: NSEvent) { touched(event, isNew: false) }
-    override func touchesEnded(with event: NSEvent) {}
-    override func touchesCancelled(with event: NSEvent) {}
-    private func touched(_ event: NSEvent, isNew: Bool) {
-        guard let touch = event.touches(matching: .touching, in: nil).first(where: { $0.type == .direct }) else { return }
-        slide(to: touch.location(in: self).x, isNew: isNew)
+    override func touchesBegan(with event: NSEvent) {
+        guard finger == .up, let x = position(event) else { return }
+        finger = .down
+        slide(to: x, isNew: true)
+        guard hold != nil else { return }
+        let timer = Timer(timeInterval: 0.35, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.held() } }
+        RunLoop.main.add(timer, forMode: .common)
+        holdTimer = timer
     }
+
+    override func touchesMoved(with event: NSEvent) {
+        guard let x = position(event) else { return }
+        if finger == .holding { HoldPopup.current?.move(to: convert(NSPoint(x: x, y: 0), to: nil).x); return }
+        if finger == .down, abs(x - lastX) > 8 {
+            finger = .sliding
+            holdTimer?.invalidate()
+        }
+        slide(to: x, isNew: false)
+    }
+
+    override func touchesEnded(with event: NSEvent) {
+        holdTimer?.invalidate()
+        let was = finger
+        finger = .up
+        if was == .holding { HoldPopup.current?.release() } else if was == .down { tapped?() }
+    }
+
+    override func touchesCancelled(with event: NSEvent) {
+        holdTimer?.invalidate()
+        if finger == .holding { HoldPopup.current?.close() }
+        finger = .up
+    }
+
+    private func held() {
+        guard finger == .down, let content = hold?(),
+              HoldPopup.open(content, from: self, at: convert(NSPoint(x: lastX, y: 0), to: nil).x) else { return }
+        finger = .holding
+    }
+
+    private func position(_ event: NSEvent) -> CGFloat? {
+        event.touches(matching: .any, in: nil).first { $0.type == .direct }?.location(in: self).x
+    }
+
     // The pointer does the same in the Settings window.
     override func mouseDown(with event: NSEvent) { slide(to: convert(event.locationInWindow, from: nil).x, isNew: true) }
     override func mouseDragged(with event: NSEvent) { slide(to: convert(event.locationInWindow, from: nil).x, isNew: false) }
@@ -182,9 +253,15 @@ final class LinesView: NSView {
         drawnFor = bounds.size
         style = Prefs.shared.linesStyle
         setDrive(.none)
+        painter = nil
+        canvas.contents = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         fade.frame = bounds
+        fade.locations = isExpanded ? [0, 0.015, 0.985, 1] : [0, 0.1, 0.9, 1]
+        canvas.frame = bounds
+        canvas.isHidden = !style.isPainted
+        holders.forEach { $0.isHidden = style.isPainted }
         for (index, holder) in holders.enumerated() {
             holder.removeAllAnimations()
             holder.transform = CATransform3DMakeScale(1, rest, 1)
@@ -207,7 +284,7 @@ final class LinesView: NSView {
             case .waves: line.path = wave(index)
             case .strings: line.path = string(bend: 0, at: bounds.midX)
             case .pulse: line.path = beat(at: -60, height: 1)
-            case .siri, .glow: line.path = nil
+            default: line.path = nil
             }
         }
         coreHolder.isHidden = style != .siri
@@ -231,7 +308,7 @@ final class LinesView: NSView {
         case .siri: return 0.16
         case .glow: return 0.55
         case .waves: return 0.32
-        case .strings, .pulse: return 1
+        default: return 1
         }
     }
 
@@ -248,6 +325,10 @@ final class LinesView: NSView {
             for (index, light) in lights.enumerated() { light.contents = style == .siri ? Self.lobe(color(index)) : Self.cloud(color(index)) }
         }
         let bright = new.map { $0.blended(withFraction: 0.45, of: .white) ?? $0 }
+        if style.isPainted {
+            painter = Painter(style: style, size: bounds.size, colors: new, isClassic: Prefs.shared.linesPaint == .classic)
+            paintFrame()
+        }
         core.colors = (bright + bright + bright + [bright[0]]).map(\.cgColor)
         CATransaction.commit()
     }
@@ -356,6 +437,9 @@ final class LinesView: NSView {
             vibrate((next + 1) % lines.count, at: place, by: 3)
         case .pulse:
             lines[next % lines.count].add(travel(from: x ?? -20), forKey: "beat")
+        default:
+            pushes.append((Float(place / bounds.width), 0.9))
+            startPainting()
         }
     }
 
@@ -440,7 +524,7 @@ final class LinesView: NSView {
         holders.forEach { $0.removeAnimation(forKey: "rise") }
         CATransaction.begin()
         CATransaction.setAnimationDuration(0.5)
-        if style != .strings && style != .pulse { holders.forEach { $0.transform = CATransform3DMakeScale(1, base, 1) } }
+        if [.siri, .glow, .waves].contains(style) { holders.forEach { $0.transform = CATransform3DMakeScale(1, base, 1) } }
         coreHolder.opacity = 0.75
         CATransaction.commit()
         switch new {
@@ -450,6 +534,7 @@ final class LinesView: NSView {
             flow()
             sway()
         }
+        if new != .none { startPainting() }
     }
 
     /// The height they fall back to.
@@ -460,6 +545,8 @@ final class LinesView: NSView {
         guard window != nil, drawnFor != .zero else { return }
         if drive == .sway { setDrive(.song) }
         guard drive == .song else { return }
+        latest = sound.picture
+        latestAt = CACurrentMediaTime()
         switch style {
         case .siri, .glow, .waves:
             CATransaction.begin()
@@ -484,6 +571,7 @@ final class LinesView: NSView {
             guard sound.isKick || sound.isSnare else { return }
             next += 1
             lines[next % lines.count].add(travel(from: -20, height: sound.isKick ? 1 : 0.5), forKey: "beat")
+        default: break                       // painted 30 times a second, see below
         }
     }
 
@@ -521,6 +609,50 @@ final class LinesView: NSView {
                 rhythm.timeOffset = rhythm.duration * [0, 0.12, 0.5, 0.62][index]     // lub-dub
                 line.add(rhythm, forKey: "music")
             }
+        default: break
+        }
+    }
+
+    // MARK: Painted styles
+
+    private func startPainting() {
+        guard style.isPainted, painting == nil, window != nil, !Motion.isReduced else { return }
+        let timer = Timer(timeInterval: 1 / 30, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.paintFrame() } }
+        timer.tolerance = 0.004
+        RunLoop.main.add(timer, forMode: .common)
+        painting = timer
+    }
+
+    private func paintFrame() {
+        guard let painter, window != nil else {
+            painting?.invalidate()
+            painting = nil
+            return
+        }
+        guard !isDozing || drive == .none else { return }
+        var sound = SoundPicture()
+        let now = CACurrentMediaTime()
+        if drive == .song, now - latestAt < 0.3 { sound = latest } else if drive == .sway { sound = .madeUp(at: now) }
+        for push in pushes {
+            for index in sound.spectrum.indices {
+                let away = (Float(index) / Float(sound.spectrum.count) - push.place) * 14
+                sound.spectrum[index] = min(1, sound.spectrum[index] + push.size * exp(-away * away))
+            }
+            sound.low = min(1, sound.low + push.size * 0.6)
+            for index in sound.wave.indices {
+                let x = Float(index) / Float(sound.wave.count), away = (x - push.place) * 9
+                sound.wave[index] += sin(x * 140 + Float(now.truncatingRemainder(dividingBy: 100)) * 20) * push.size * exp(-away * away)
+            }
+        }
+        pushes = pushes.map { ($0.place, $0.size * 0.84) }.filter { $0.size > 0.02 }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        canvas.contents = painter.paint(sound)
+        CATransaction.commit()
+        // Quiet, and everything has come to rest.
+        if drive == .none, pushes.isEmpty, painter.isStill {
+            painting?.invalidate()
+            painting = nil
         }
     }
 
@@ -576,12 +708,18 @@ final class LinesView: NSView {
 /// The same view for the Settings window. It is drawn again when its style or colours change.
 struct LinesPicture: View {
     @ObservedObject private var prefs = Prefs.shared
+    var isExpanded = false
     private struct Lines: NSViewRepresentable {
-        func makeNSView(context: Context) -> LinesView { LinesView() }
+        let isExpanded: Bool
+        func makeNSView(context: Context) -> LinesView {
+            let view = LinesView()
+            view.isExpanded = isExpanded
+            return view
+        }
         func updateNSView(_ view: LinesView, context: Context) {}
     }
     var body: some View {
-        Lines().id("\(prefs.linesStyle)\(prefs.linesPaint)\(prefs.linesTyping)\(prefs.linesMusic)\(prefs.linesBeat)\(prefs.theme)")
+        Lines(isExpanded: isExpanded).id("\(prefs.linesStyle)\(prefs.linesPaint)\(prefs.linesTyping)\(prefs.linesMusic)\(prefs.linesBeat)\(prefs.theme)")
             .accessibilityHidden(true)
     }
 }
