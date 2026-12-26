@@ -49,7 +49,7 @@ final class NowPlaying: NSObject, ObservableObject {
         process.arguments = ["-e", """
             require DynaLoader;
             my $l = DynaLoader::dl_load_file($ARGV[0], 0) or die DynaLoader::dl_error();
-            my $s = DynaLoader::dl_find_symbol($l, "touchisland_run") or die;
+            my $s = DynaLoader::dl_find_symbol($l, "archipelago_run") or die;
             DynaLoader::dl_install_xsub("main::run", $s);
             run();
             """, library.path]

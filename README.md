@@ -1,0 +1,198 @@
+<div align="center">
+
+<img src="docs/icon.png" width="120" alt="Archipelago app icon: three white islands in blue water">
+
+# Archipelago
+
+**The open-source dynamic island for Mac, on your screen and on your Touch Bar.**
+
+Music, clipboard history, a file shelf with AirDrop, a focus timer and music visualizers,
+at the top of any Mac, with or without a notch. Native Swift. No Electron. No Xcode needed.
+
+[![Check](https://github.com/davemannn/archipelago-dynamic-island/actions/workflows/check.yml/badge.svg)](https://github.com/davemannn/archipelago-dynamic-island/actions/workflows/check.yml)
+![macOS 13 or later](https://img.shields.io/badge/macOS-13%2B-blue)
+![Swift](https://img.shields.io/badge/Swift-native-orange)
+[![MIT License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![Contributions welcome](https://img.shields.io/badge/contributions-welcome-ff69b4)](CONTRIBUTING.md)
+
+[Install](#install) · [Features](#features) · [The story](#the-story) · [How it works](#how-it-works) · [Contribute](#contribute) · [FAQ](#faq)
+
+</div>
+
+![The dynamic island on a Mac: resting with a song and timer, open with the music player, clipboard history, and a visualizer](docs/island-states.png)
+
+## Why Archipelago?
+
+The iPhone has a Dynamic Island. The Mac has a menu bar, sometimes a notch, and on many MacBook Pros a Touch Bar that
+mostly shows a volume slider. Archipelago turns those edges into live islands: small while you work, and full of useful
+things when you reach for them.
+
+- **Works on Macs with and without a notch**, and with or without a Touch Bar.
+- **Light.** Animations run in Core Animation, and idle views stop drawing.
+- **Private.** No account and no tracking. Only the weather goes online, and only after you pick a city.
+
+## Features
+
+### The screen island
+
+Move the pointer to the top middle of the screen and it opens.
+
+| | |
+|---|---|
+| **Now playing** | Artwork, progress and controls for Music, Spotify and browsers, YouTube included |
+| **Clipboard history** | Kept in memory only, and skips what password managers mark as secret |
+| **File shelf and AirDrop** | Drop files to park them, or drop them on AirDrop to send them |
+| **Focus timer** | Counts down in the island |
+| **Live messages** | Charger, low battery, new tracks and a finished timer |
+| **System stats** | CPU, memory and temperature |
+| **More** | Dock apps, brightness and volume, sound output, calendar, weather, keep awake |
+
+Choose and arrange the buttons in Settings, and pick a theme: Midnight, Night City, Synthwave, Terminal and more.
+
+### The Touch Bar
+
+![Archipelago on the MacBook Pro Touch Bar with music, clipboard, timer, Dock, brightness, volume and a visualizer](docs/touch-bar.png)
+
+- **Drag and drop editor** for the main page and the More page, with live previews
+- **Hold, slide, let go** on any button for more choices, like Apple's own sliders
+- **Your own buttons** that open an app or website, or run a Shortcut or a script
+- **The Dock on the Touch Bar**, with unread badges
+- **The esc key stays**, always first
+
+### Music visualizers
+
+They follow the real beat of whatever plays. There are 11 styles, from Siri-like lights to classics in the spirit of
+old music players. Tap to fill the whole Touch Bar, hold with one finger for styles, and with two for colours.
+
+![Six animated music visualizers: Bars, Scope, Ocean Mist, Fire Storm, Alchemy and Battery](docs/visualizers.gif)
+
+### Name banners
+
+Your name or any text, in eight moving street-art and cyberpunk styles. It doubles as a Touch Bar screen saver.
+
+![Eight banner styles: Night City, Neon sign, Code rain, Glitch, 8-bit, Bubble, Tag and Stickers](docs/banners.png)
+
+## Install
+
+You build it yourself with one command. You need macOS 13 or later and Apple's free Command Line Tools, not Xcode.
+
+**1. Get the Command Line Tools** (skip this if you have them)
+
+```bash
+xcode-select --install
+```
+
+**2. Download and build**
+
+```bash
+git clone https://github.com/davemannn/archipelago-dynamic-island.git
+cd archipelago-dynamic-island
+bash build.sh
+```
+
+The app lands in `~/Applications/Archipelago.app` and opens by itself.
+
+**3. Say hello to the island.** Move the pointer to the top middle of your screen. On a Touch Bar Mac, tap the islands
+button in the Control Strip.
+
+**4. Make it yours.** Click the islands icon in the menu bar, then **Settings…**. The built-in guide explains every button.
+
+<details>
+<summary><b>Permissions: what macOS may ask, and why</b></summary>
+
+All of them are optional.
+
+| Permission | Used for |
+|---|---|
+| Accessibility | The esc button, unread badges on the Dock, and lines that move when you type |
+| System Audio Recording | Lets visualizers follow the beat (macOS 14.2 or later). Sound is never saved or sent |
+| Calendars | Your next event |
+| Automation | Controlling Music or Spotify |
+
+The app is signed on your own Mac, so macOS can forget these after you rebuild. If a switch looks on but nothing
+happens, remove Archipelago from that list and allow it again.
+
+</details>
+
+<details>
+<summary><b>Update or uninstall</b></summary>
+
+Update: `git pull && bash build.sh`
+
+Uninstall: quit the app and move `~/Applications/Archipelago.app` to the Trash. To remove its settings too:
+`defaults delete io.github.davemannn.archipelago`
+
+</details>
+
+## The story
+
+**One island.** It began as a small experiment called TouchIsland: a single page on a 2019 MacBook Pro's Touch Bar, with
+the song that was playing, a timer and the clipboard. Its first version had never even been compiled.
+
+**A second island.** The Touch Bar is easy to forget when your eyes are on the screen. So the same live things moved up
+to the top of the display too, and a file shelf with AirDrop came along.
+
+**Then they kept coming.** A name in neon. A Dock. Buttons people make themselves. Lines that feel the beat, and the
+visualizers we used to stare at instead of doing homework. One island had become many, and a group of islands has a
+name: an **archipelago**.
+
+**The next island is yours.** The app is open source so that it can grow in directions one person wouldn't think of.
+
+## How it works
+
+Everything is Swift, AppKit and SwiftUI, plus one small Objective-C helper. There are no dependencies.
+
+| Step | What happens | Where |
+|---|---|---|
+| 1. Float an island | A borderless panel sits at the top of the screen, and springs open under the pointer | [`ScreenIsland.swift`](Sources/ScreenIsland.swift) |
+| 2. Hear about the music | A helper reports every change from any player, so nothing has to poll | [`NowPlaying.swift`](Sources/NowPlaying.swift), [`NowPlayingHelper.m`](Sources/NowPlayingHelper.m) |
+| 3. Stay on the Touch Bar | One bar stays open and only its buttons are swapped, so other bars never flash between pages | [`main.swift`](Sources/main.swift) |
+| 4. Feel the beat | A Core Audio tap feeds an FFT, and a beat finder turns that into a few numbers | [`Beat.swift`](Sources/Beat.swift) |
+| 5. Paint it | Visualizers write pixels straight into a small picture, 30 times a second | [`Visualizer.swift`](Sources/Visualizer.swift), [`Lines.swift`](Sources/Lines.swift) |
+| 6. Hold and slide | One gesture handles taps, holds and swipes, so they never compete | [`Hold.swift`](Sources/Hold.swift) |
+| 7. Remember your choices | Settings, layout editor and live previews share one store | [`Prefs.swift`](Sources/Prefs.swift), [`SettingsWindow.swift`](Sources/SettingsWindow.swift) |
+
+Showing a Touch Bar outside the active app and reading what other apps play needs **private Apple APIs**. That's why
+Archipelago can't be in the App Store, and why a macOS update may break something. Please report it when that happens.
+
+## Contribute
+
+Contributions of every size are welcome, and [CONTRIBUTING.md](CONTRIBUTING.md) shows how to add a visualizer, colour
+set, theme or widget. Great places to start:
+
+- [ ] Try it on a **MacBook with a notch** and tell us what looks off
+- [ ] Try it on **Apple silicon** and on **macOS 13, 14 and 26**
+- [ ] Add a visualizer, a theme or a banner style
+- [ ] Translate the interface
+- [ ] Make a signed, ready-to-download release
+
+Found a bug or have an idea? [Open an issue](https://github.com/davemannn/archipelago-dynamic-island/issues/new/choose).
+If you like it, a ⭐ helps other people find it.
+
+## FAQ
+
+**Does it work without a notch?** Yes. The island hangs from the top edge of the screen. On a notch it grows around the camera.
+
+**Do I need a Touch Bar?** No. Without one, Archipelago is a dynamic island for your screen, and the Touch Bar settings stay hidden.
+
+**Which Macs is it tested on?** So far a 2019 Intel MacBook Pro with Touch Bar on macOS 15. The code also compiles for
+Apple silicon, and the notch layout has only been tried in the preview. Reports from other Macs are very welcome.
+
+**Does it work with YouTube?** Yes. It shows what a browser is playing, just like Music and Spotify.
+
+**Why does my Touch Bar go dark?** macOS turns it off after about 75 seconds without input, and apps can't change that.
+Touch it or press a key.
+
+**Is it an alternative to Pock, MTMR, BetterTouchTool or a notch app?** It overlaps with them. Archipelago puts a screen
+island and a Touch Bar island into one small, free app.
+
+## Thanks
+
+To [Pock](https://github.com/pock/pock) and [boring.notch](https://github.com/TheBoredTeam/boring.notch) for showing
+what these corners of the Mac can be, to [mediaremote-adapter](https://github.com/ungive/mediaremote-adapter) for the
+idea of asking macOS what is playing through Perl, and to [Open-Meteo](https://open-meteo.com) for the weather.
+
+## License
+
+[MIT](LICENSE). Archipelago is an independent project and isn't connected to Apple. Dynamic Island, Touch Bar, MacBook
+Pro, Siri and AirDrop are trademarks of Apple Inc.

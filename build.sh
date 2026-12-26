@@ -16,45 +16,52 @@ trap 'rm -rf "$WORK"' EXIT
 
 echo "Compiling..."
 # "bash build.sh" builds for this Mac. "bash build.sh universal" builds one app for both Intel Macs
-# and Apple silicon, which takes about three times as long.
+# and Apple silicon, which takes about three times as long. "bash build.sh check" only looks for
+# mistakes: nothing is built, installed or opened.
 ARCHS="$(uname -m)"
-[ "${1:-}" = universal ] && ARCHS="x86_64 arm64"
-SOURCES=$(ls *.swift | grep -v make-icon.swift)
+if [ "${1:-}" = universal ] || [ "${1:-}" = check ]; then ARCHS="x86_64 arm64"; fi
+SOURCES=(Sources/*.swift)
+if [ "${1:-}" = check ]; then
+  check() {
+    xcrun swiftc -typecheck -swift-version 5 -target "$1-apple-macos13.0" "${SOURCES[@]}" &&
+      xcrun clang -fsyntax-only -fobjc-arc -arch "$1" -mmacosx-version-min=13.0 Sources/NowPlayingHelper.m &&
+      echo "$1: no mistakes found"
+  }
+  JOBS=()
+  for ARCH in $ARCHS; do check "$ARCH" & JOBS+=($!); done
+  for JOB in "${JOBS[@]}"; do wait "$JOB"; done
+  exit 0
+fi
+
 SLICES=()
 HELPER_FLAGS=()
 for ARCH in $ARCHS; do
-  xcrun swiftc -O -swift-version 5 -target "$ARCH-apple-macos13.0" $SOURCES -o "$WORK/$NAME-$ARCH"
+  xcrun swiftc -O -swift-version 5 -target "$ARCH-apple-macos13.0" "${SOURCES[@]}" -o "$WORK/$NAME-$ARCH"
   SLICES+=("$WORK/$NAME-$ARCH")
   HELPER_FLAGS+=(-arch "$ARCH")
 done
 xcrun lipo -create "${SLICES[@]}" -output "$WORK/$NAME"
 
 xcrun clang -dynamiclib -fobjc-arc -O2 "${HELPER_FLAGS[@]}" -mmacosx-version-min=13.0 \
-  -framework Foundation NowPlayingHelper.m -o "$WORK/NowPlayingHelper.dylib"
+  -framework Foundation Sources/NowPlayingHelper.m -o "$WORK/NowPlayingHelper.dylib"
 
 pkill -x "$NAME" 2>/dev/null || true
-# The app was called TouchIsland before. Remove that copy, but only if it really is this app.
-OLD="$HOME/Applications/TouchIsland.app"
-if [ "$NAME" != TouchIsland ] && [ "$(defaults read "$OLD/Contents/Info" CFBundleIdentifier 2>/dev/null)" = local.touchisland ]; then
-  pkill -x TouchIsland 2>/dev/null || true
-  rm -rf "$OLD"
-fi
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$WORK/$NAME" "$APP/Contents/MacOS/$NAME"
 cp "$WORK/NowPlayingHelper.dylib" "$APP/Contents/Frameworks/NowPlayingHelper.dylib"
-cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>local.touchisland</string>
+  <key>CFBundleIdentifier</key><string>io.github.davemannn.archipelago</string>
   <key>CFBundleName</key><string>$NAME</string>
   <key>CFBundleExecutable</key><string>$NAME</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.11</string>
-  <key>CFBundleVersion</key><string>14</string>
+  <key>CFBundleShortVersionString</key><string>0.12</string>
+  <key>CFBundleVersion</key><string>15</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSAppleEventsUsageDescription</key>

@@ -86,7 +86,7 @@ struct BeatFinder {
 
 /// The connection to macOS. Everything here runs on its own queue.
 private final class Ear {
-    private let queue = DispatchQueue(label: "local.touchisland.ear", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "io.github.davemannn.archipelago.ear", qos: .userInteractive)
     private var tap = AudioObjectID(kAudioObjectUnknown), device = AudioObjectID(kAudioObjectUnknown)
     private var reader: AudioDeviceIOProcID?
     private var finder = BeatFinder(rate: 48_000)

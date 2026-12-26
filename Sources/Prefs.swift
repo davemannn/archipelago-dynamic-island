@@ -208,7 +208,7 @@ private func loadSlots() -> [WidgetSlot] {
 @MainActor
 final class Prefs: ObservableObject {
     static let shared = Prefs()
-    nonisolated static let changed = Notification.Name("local.touchisland.prefs")
+    nonisolated static let changed = Notification.Name("io.github.davemannn.archipelago.prefs")
 
     // Touch Bar
     @Published var slots = loadSlots() {

@@ -1,5 +1,6 @@
-// Archipelago: a live island for the MacBook Pro Touch Bar.
-// Personal use only: relies on private Apple APIs to show outside the active app.
+// Archipelago: a dynamic island for the Mac, on the screen and on the Touch Bar.
+// It relies on private Apple APIs to show outside the active app, so it can't be in the App Store
+// and a macOS update may break it.
 import AppKit
 import ApplicationServices
 import EventKit
@@ -10,6 +11,7 @@ import IOKit.pwr_mgt
 
 // Everything else is in the Settings window. To rename the app, change NAME in build.sh.
 let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Archipelago"
+let gitHubPage = URL(string: "https://github.com/davemannn/archipelago-dynamic-island")!
 let refreshSeconds: TimeInterval = 2
 let lowBatteryPercent = 20
 
@@ -17,7 +19,7 @@ let lowBatteryPercent = 20
 
 @MainActor
 enum SystemTouchBar {
-    static let trayID = NSTouchBarItem.Identifier("local.touchisland.tray")
+    static let trayID = NSTouchBarItem.Identifier("io.github.davemannn.archipelago.tray")
 
     private static let dfr = dlopen(
         "/System/Library/PrivateFrameworks/DFRFoundation.framework/DFRFoundation", RTLD_LAZY)
@@ -307,25 +309,25 @@ enum Icons {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NSMenuItemValidation {
 
     private enum ID {
-        static let esc = NSTouchBarItem.Identifier("local.touchisland.esc")
-        static let more = NSTouchBarItem.Identifier("local.touchisland.more")
-        static let back = NSTouchBarItem.Identifier("local.touchisland.back")
-        static let scroll = NSTouchBarItem.Identifier("local.touchisland.scroll")
-        static let clipList = NSTouchBarItem.Identifier("local.touchisland.cliplist")
-        static let dockPage = NSTouchBarItem.Identifier("local.touchisland.dockpage")
-        static let brightness = NSTouchBarItem.Identifier("local.touchisland.brightness")
-        static let volume = NSTouchBarItem.Identifier("local.touchisland.volume")
-        static let banner = NSTouchBarItem.Identifier("local.touchisland.bannerpage")
-        static let shelf = NSTouchBarItem.Identifier("local.touchisland.shelfpage")
-        static let airDrop = NSTouchBarItem.Identifier("local.touchisland.airdrop")
-        static let saver = NSTouchBarItem.Identifier("local.touchisland.saver")
-        static let system = NSTouchBarItem.Identifier("local.touchisland.system")
-        static let visualizer = NSTouchBarItem.Identifier("local.touchisland.visualizerpage")
-        static let lines = NSTouchBarItem.Identifier("local.touchisland.lines")
-        static let mute = NSTouchBarItem.Identifier("local.touchisland.mute")
+        static let esc = NSTouchBarItem.Identifier("io.github.davemannn.archipelago.esc")
+        static let more = NSTouchBarItem.Identifier("io.github.davemannn.archipelago.more")
+        static let back = NSTouchBarItem.Identifier("io.github.davemannn.archipelago.back")
+        static let scroll = NSTouchBarItem.Identifier("io.github.davemannn.archipelago.scroll")
+        static let clipList = NSTouchBarItem.Identifier("io.github.davemannn.archipelago.cliplist")
+        static let dockPage = NSTouchBarItem.Identifier("io.github.davemannn.archipelago.dockpage")
+        static let brightness = NSTouchBarItem.Identifier("io.github.davemannn.archipelago.brightness")
+        static let volume = NSTouchBarItem.Identifier("io.github.davemannn.archipelago.volume")
+        static let banner = NSTouchBarItem.Identifier("io.github.davemannn.archipelago.bannerpage")
+        static let shelf = NSTouchBarItem.Identifier("io.github.davemannn.archipelago.shelfpage")
+        static let airDrop = NSTouchBarItem.Identifier("io.github.davemannn.archipelago.airdrop")
+        static let saver = NSTouchBarItem.Identifier("io.github.davemannn.archipelago.saver")
+        static let system = NSTouchBarItem.Identifier("io.github.davemannn.archipelago.system")
+        static let visualizer = NSTouchBarItem.Identifier("io.github.davemannn.archipelago.visualizerpage")
+        static let lines = NSTouchBarItem.Identifier("io.github.davemannn.archipelago.lines")
+        static let mute = NSTouchBarItem.Identifier("io.github.davemannn.archipelago.mute")
 
         static func widget(_ widget: Widget) -> NSTouchBarItem.Identifier {
-            NSTouchBarItem.Identifier("local.touchisland.widget." + widget.rawValue)
+            NSTouchBarItem.Identifier("io.github.davemannn.archipelago.widget." + widget.rawValue)
         }
     }
 
@@ -480,12 +482,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         menu.addItem(withTitle: "Settings…", action: #selector(openAppSettings),
                      keyEquivalent: ",").target = self
         menu.addItem(withTitle: "\(appName) Guide", action: #selector(openGuide), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "\(appName) on GitHub", action: #selector(openGitHub), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Quit \(appName)",
                      action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
     }
 
     @objc private func openGuide() { GuideWindow.show() }
+    @objc private func openGitHub() { NSWorkspace.shared.open(gitHubPage) }
     @objc private func openScreenIsland() { screenIsland.openFromMenu() }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {

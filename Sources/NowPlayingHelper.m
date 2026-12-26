@@ -78,7 +78,7 @@ static void obey(NSString *command) {
     if ([command hasPrefix:@"seek "] && setElapsed) setElapsed([command substringFromIndex:5].doubleValue);
 }
 
-__attribute__((visibility("default"))) void touchisland_run(void) {
+__attribute__((visibility("default"))) void archipelago_run(void) {
     @autoreleasepool {
         library = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW);
         Register start = library ? dlsym(library, "MRMediaRemoteRegisterForNowPlayingNotifications") : NULL;

@@ -1,5 +1,5 @@
-// Draws the Archipelago app icon and writes AppIcon.icns next to this file.
-// Run it only after changing the drawing: swift make-icon.swift
+// Draws the Archipelago app icon and writes Resources/AppIcon.icns.
+// Run it only after changing the drawing: swift Scripts/make-icon.swift
 import AppKit
 
 func draw(pixels: Int) -> Data {
@@ -61,8 +61,9 @@ func draw(pixels: Int) -> Data {
 }
 
 let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .deletingLastPathComponent().appendingPathComponent("Resources")
 let iconset = FileManager.default.temporaryDirectory
-    .appendingPathComponent("TouchIsland-\(UUID().uuidString).iconset")
+    .appendingPathComponent("Archipelago-\(UUID().uuidString).iconset")
 try FileManager.default.createDirectory(at: iconset, withIntermediateDirectories: true)
 defer { try? FileManager.default.removeItem(at: iconset) }
 
