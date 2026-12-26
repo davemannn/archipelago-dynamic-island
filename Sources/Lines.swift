@@ -101,8 +101,6 @@ final class LinesView: NSView {
     private var pushes: [(place: Float, size: Float)] = []       // from keys and fingers
     /// Fills the whole Touch Bar, or a page of the screen island.
     var isExpanded = false
-    /// Fills a whole display.
-    var isFull = false
     /// On a display, which macOS doesn't turn off by itself the way it does the Touch Bar.
     var isOnScreen = false
     /// What a tap, a hold and two fingers do. A finger also plucks the lines.
@@ -222,7 +220,8 @@ final class LinesView: NSView {
         canvas.contents = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer?.mask = isFull ? nil : fade
+        let scale = window?.backingScaleFactor ?? 2
+        for layer in lines as [CALayer] + [core, fade] { layer.contentsScale = scale }      // or they are drawn at half the sharpness
         fade.frame = bounds
         fade.locations = isExpanded ? [0, 0.015, 0.985, 1] : [0, 0.1, 0.9, 1]
         canvas.frame = bounds
@@ -245,7 +244,7 @@ final class LinesView: NSView {
             line.isHidden = style.hasLights
             line.removeAllAnimations()
             line.position = .zero
-            line.lineWidth = (style == .waves ? 2.4 : 1.6) * wide      // flat waves are drawn thinner too
+            line.lineWidth = style == .waves ? 2.4 : 1.6      // flat waves are drawn thinner too
             switch style {
             case .waves: line.path = wave(index)
             case .strings: line.path = string(bend: 0, at: bounds.midX)
@@ -259,7 +258,7 @@ final class LinesView: NSView {
         // Three times as long as the view, with the colours in it three times, so it can flow without a seam.
         core.removeAllAnimations()
         core.anchorPoint = CGPoint(x: 0, y: 0.5)
-        core.bounds = CGRect(x: 0, y: 0, width: bounds.width * 3, height: 1.4 * wide)
+        core.bounds = CGRect(x: 0, y: 0, width: bounds.width * 3, height: 1.4)
         core.position = .zero
         CATransaction.commit()
         colors = []
@@ -267,23 +266,6 @@ final class LinesView: NSView {
     }
 
     private var unit: CGFloat { bounds.height / 30 }
-    /// On a whole display, everything gets longer and thicker too. 1 anywhere else.
-    private var wide: CGFloat { isFull ? max(1, bounds.width / 440) : 1 }
-    private func length(_ index: Int) -> CGFloat { Self.lengths[index] * wide }
-
-    /// A whole display would be far too many pixels to paint 30 times a second, so it gets a smaller
-    /// picture, made larger by the graphics chip.
-    private var paintedSize: CGSize {
-        guard isFull else { return bounds.size }
-        let rows: CGFloat
-        switch style {
-        case .bars, .scope: rows = 270
-        case .ocean: rows = 400
-        case .fire: rows = 260               // it paints half as many, and flames climb one at a time
-        default: rows = 220
-        }
-        return CGSize(width: bounds.width * rows / bounds.height, height: rows)
-    }
 
     /// How tall they are while nothing happens.
     private var rest: CGFloat {
@@ -309,8 +291,7 @@ final class LinesView: NSView {
         }
         let bright = new.map { $0.blended(withFraction: 0.45, of: .white) ?? $0 }
         if style.isPainted {
-            canvas.magnificationFilter = isFull && style == .bars ? .nearest : .linear
-            painter = Painter(style: style, size: paintedSize, colors: new, isClassic: Prefs.shared.linesPaint == .classic)
+            painter = Painter(style: style, size: bounds.size, colors: new, isClassic: Prefs.shared.linesPaint == .classic)
             paintFrame()
         }
         core.colors = (bright + bright + bright + [bright[0]]).map(\.cgColor)
@@ -356,7 +337,7 @@ final class LinesView: NSView {
 
     /// Two waves longer than the view, so it can drift by one without showing its end.
     private func wave(_ index: Int) -> CGPath {
-        let path = CGMutablePath(), length = length(index)
+        let path = CGMutablePath(), length = Self.lengths[index]
         for x in stride(from: CGFloat(0), through: bounds.width + length * 2, by: 4) {
             let turn = x / length * 2 * .pi
             // The second, smaller wave fits a whole number of times, so the drift has no seam.
@@ -378,11 +359,11 @@ final class LinesView: NSView {
     /// A flat line with one heartbeat in it. Two of these blend into a moving beat.
     private func beat(at x: CGFloat, height: CGFloat) -> CGPath {
         let path = CGMutablePath()
-        path.move(to: CGPoint(x: -100 * wide, y: 0))
+        path.move(to: CGPoint(x: -100, y: 0))
         for (dx, y) in [(-15, 0), (-10, 3), (-6, 0), (-3, -4), (0, 13), (4, -11), (7, 0), (12, 4), (17, 0)] as [(CGFloat, CGFloat)] {
-            path.addLine(to: CGPoint(x: x + dx * wide, y: y * height * unit))
+            path.addLine(to: CGPoint(x: x + dx, y: y * height * unit))
         }
-        path.addLine(to: CGPoint(x: bounds.width + 100 * wide, y: 0))
+        path.addLine(to: CGPoint(x: bounds.width + 100, y: 0))
         return path
     }
 
@@ -453,9 +434,9 @@ final class LinesView: NSView {
 
     private func travel(from start: CGFloat, height: CGFloat = 1) -> CABasicAnimation {
         let move = CABasicAnimation(keyPath: "path")
-        move.fromValue = beat(at: start < 0 ? start * wide : start, height: height)
-        move.toValue = beat(at: bounds.width + 20 * wide, height: height)
-        move.duration = max(0.35, Double(bounds.width + 20 - start) / Double(260 * wide))
+        move.fromValue = beat(at: start, height: height)
+        move.toValue = beat(at: bounds.width + 20, height: height)
+        move.duration = max(0.35, Double(bounds.width + 20 - start) / 260)
         return move
     }
 
@@ -654,7 +635,7 @@ final class LinesView: NSView {
         }
         if style == .waves {
             for (index, line) in lines.enumerated() {
-                let length = length(index), start = line.position.x.truncatingRemainder(dividingBy: length)
+                let length = Self.lengths[index], start = line.position.x.truncatingRemainder(dividingBy: length)
                 move(line, [start, start - length], [3.4, 2.9, 5.2, 4.1][index])
             }
         } else if style.hasLights {
@@ -692,20 +673,19 @@ final class LinesView: NSView {
 /// The same view for the Settings window. It is drawn again when its style or colours change.
 struct LinesPicture: View {
     @ObservedObject private var prefs = Prefs.shared
-    var isExpanded = false, isFull = false
+    var isExpanded = false
     private struct Lines: NSViewRepresentable {
-        let isExpanded: Bool, isFull: Bool
+        let isExpanded: Bool
         func makeNSView(context: Context) -> LinesView {
             let view = LinesView()
             view.isExpanded = isExpanded
-            view.isFull = isFull
             view.isOnScreen = true
             return view
         }
         func updateNSView(_ view: LinesView, context: Context) {}
     }
     var body: some View {
-        Lines(isExpanded: isExpanded, isFull: isFull).id("\(prefs.linesStyle)\(prefs.linesPaint)\(prefs.linesTyping)\(prefs.linesMusic)\(prefs.linesBeat)\(prefs.theme)")
+        Lines(isExpanded: isExpanded).id("\(prefs.linesStyle)\(prefs.linesPaint)\(prefs.linesTyping)\(prefs.linesMusic)\(prefs.linesBeat)\(prefs.theme)")
             .accessibilityHidden(true)
     }
 }

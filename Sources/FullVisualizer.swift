@@ -153,7 +153,7 @@ private struct FullVisualizerView: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             Color.black
-            LinesPicture(isExpanded: true, isFull: true).accessibilityLabel("Visualizer")
+            HDPicture().accessibilityLabel("Visualizer")
             controls
                 .onHover { full.isOnControls = $0 }
                 .padding(.bottom, 44)

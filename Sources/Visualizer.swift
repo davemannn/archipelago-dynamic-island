@@ -120,7 +120,7 @@ final class Painter {
     private var levels = [Float](repeating: 0, count: SoundPicture.bands)
     private var caps: [Float] = [], capSpeeds: [Float] = []
     private var pastLevels: [[Float]] = []
-    private var heat: [Float] = [], dice: UInt64 = 0x9E37_79B9_7F4A_7C15
+    private var heat: [Float] = []
     private var trail: [SIMD3<Float>] = []
     private var rings: [(far: Float, angle: Float)] = []
     private var time: Float = 0
@@ -157,7 +157,7 @@ final class Painter {
         case .alchemy: trail = [SIMD3<Float>](repeating: .zero, count: width * height)
         case .battery:
             // One round pattern, mirrored side by side along the bar.
-            let part = min(Float(height) * 3, Float(width))     // on a whole screen there is room for one
+            let part = Float(height) * 3
             for y in 0..<height {
                 for x in 0..<width {
                     var across = Float(x).truncatingRemainder(dividingBy: part * 2)
@@ -332,22 +332,19 @@ final class Painter {
     // MARK: Fire storm
 
     private func fire() {
-        if height > 80 { tongues() } else {
-            let cooling = 1 - 1.5 / Float(height)
-            for y in stride(from: height - 1, to: 0, by: -1) {
-                for x in 0..<width {
-                    let below = (y - 1) * width
-                    let left = heat[below + max(0, x - 1)], right = heat[below + min(width - 1, x + 1)]
-                    heat[y * width + x] = (left + heat[below + x] * 2 + right) / 4 * cooling
-                }
+        let cooling = 1 - 1.5 / Float(height)
+        for y in stride(from: height - 1, to: 0, by: -1) {
+            for x in 0..<width {
+                let below = (y - 1) * width
+                let left = heat[below + max(0, x - 1)], right = heat[below + min(width - 1, x + 1)]
+                heat[y * width + x] = (left + heat[below + x] * 2 + right) / 4 * cooling
             }
         }
         for x in 0..<width {
             // Mirrored, so the deep notes burn in the middle.
             let place = abs(Float(x) / Float(width) - 0.5) * 2
             let fuel = pow(level(place), 1.4) * 1.5 + 0.06
-            heat[x] = height > 80 ? min(1.35, heat[x] * 0.8 + fuel * .random(in: 0.1...0.4))
-                : min(1.35, heat[x] * 0.35 + fuel * .random(in: 0.35...1.0))
+            heat[x] = min(1.35, heat[x] * 0.35 + fuel * .random(in: 0.35...1.0))
         }
         let ramp: [SIMD3<Float>] = isClassic
             ? [.zero, SIMD3(0.45, 0.05, 0), SIMD3(1, 0.32, 0), SIMD3(1, 0.80, 0.10), SIMD3(1, 1, 0.85)]
@@ -356,29 +353,6 @@ final class Painter {
             for x in 0..<width {
                 let value = min(0.999, max(0, heat[y * width + x])) * 4, whole = Int(value), part = value - Float(whole)
                 put((height - 1 - y) * width + x, ramp[whole] * (1 - part) + ramp[whole + 1] * part)      // the first row is the top one
-            }
-        }
-    }
-
-    /// With room to climb, every bit of heat goes up on a slightly different way and loses a bit, or nothing.
-    private func tongues() {
-        let loss = 1.7 / Float(height), wide = width
-        heat.withUnsafeMutableBufferPointer { heat in
-            for _ in 0..<3 {
-                for y in stride(from: height - 1, to: 0, by: -1) {
-                    // A draught that moves up through the flames, and takes them to one side or the other.
-                    let draught = sin(Float(y) * 0.11 - time * 9) + sin(Float(y) * 0.047 - time * 5.3)
-                    let push = UInt64(max(0, min(255, 128 + draught * 50)))
-                    for x in 0..<wide {
-                        dice ^= dice << 13
-                        dice ^= dice >> 7
-                        dice ^= dice << 17
-                        let aside = dice >> 56 & 1 == 0 ? 0 : dice >> 40 & 255 < push ? -1 : 1, cold = Float(dice >> 50 & 3) / 3
-                        let from = min(wide - 2, max(1, x + aside)) + (y - 1) * wide
-                        let warmth = heat[from] * 0.7 + (heat[from - 1] + heat[from + 1]) * 0.15
-                        heat[y * wide + x] = max(0, warmth - loss * cold)
-                    }
-                }
             }
         }
     }

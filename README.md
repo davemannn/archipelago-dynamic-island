@@ -64,7 +64,7 @@ Choose and arrange the buttons in Settings, and pick a theme: Midnight, Night Ci
 They follow the real beat of whatever plays. There are 11 styles, from Siri-like lights to classics in the spirit of
 old music players. Tap to fill the whole Touch Bar, hold with one finger for styles, and with two for colours.
 
-On the dynamic island they also go **full screen**. Move the pointer for the music controls, which fade away again by
+On the dynamic island they also go **full screen**, drawn by the graphics chip at your display's own resolution, 60 times a second. Move the pointer for the music controls, which fade away again by
 themselves. Space plays and pauses, ← → change the song, ↑ ↓ change the style, and esc leaves.
 
 ![Six animated music visualizers: Bars, Scope, Ocean Mist, Fire Storm, Alchemy and Battery](docs/visualizers.gif)
