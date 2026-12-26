@@ -613,6 +613,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             let lines = LinesView()
             lines.tapped = { [weak self] in self?.openVisualizer() }
             lines.hold = { Self.styleChoices() }
+            lines.holdWithTwo = { Self.colorChoices() }
             // All the room that is left. macOS doesn't stretch items, so measure the others. If something
             // turns out wider, macOS leaves the lines out first.
             let used = touchBar.defaultItemIdentifiers.filter { !$0.rawValue.hasPrefix(ID.lines.rawValue) }
@@ -631,6 +632,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             lines.isExpanded = true
             lines.tapped = { [weak self] in self?.closePage() }
             lines.hold = { Self.styleChoices() }
+            lines.holdWithTwo = { Self.colorChoices() }
             lines.widthAnchor.constraint(equalToConstant: 1085).isActive = true
             lines.heightAnchor.constraint(equalToConstant: 30).isActive = true
             item.view = lines
@@ -938,6 +940,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     private static func styleChoices() -> HoldContent {
         .choices(LineStyle.allCases.map { style in
             HoldChoice(title: style.name, isCurrent: style == Prefs.shared.linesStyle) { Prefs.shared.linesStyle = style }
+        })
+    }
+
+    private static func colorChoices() -> HoldContent {
+        .choices(LinePaint.allCases.map { paint in
+            HoldChoice(title: paint.name, image: paint.swatch, isCurrent: paint == Prefs.shared.linesPaint) { Prefs.shared.linesPaint = paint }
         })
     }
 

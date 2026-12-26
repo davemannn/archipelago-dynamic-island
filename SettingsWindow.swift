@@ -242,7 +242,7 @@ struct SettingsView: View {
             if SystemTouchBar.isAvailable {
                 Section("Touch Bar") {
                     Toggle(isOn: $prefs.lines) {
-                        Named("Fill the end of the main page", "They take whatever room is left, and never push a button off the page. If the page is full they don't show, but you can add the Visualizer button under Layout.\n\nTap them to fill the whole Touch Bar, and tap again to go back. Hold to choose another style.")
+                        Named("Fill the end of the main page", "They take whatever room is left, and never push a button off the page. If the page is full they don't show, but you can add the Visualizer button under Layout.\n\nTap them to fill the whole Touch Bar, and tap again to go back. Hold to choose another style, or hold with two fingers to choose the colours.")
                     }
                 }
             }

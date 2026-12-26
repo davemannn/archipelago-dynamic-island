@@ -142,7 +142,7 @@ enum Widget: Hashable, Identifiable {
         case .status: return "Date, clock, Wi-Fi and battery. Hold for their settings."
         case .weather: return "Tap to open Weather. Hold to change the unit or the city."
         case .output: return "Tap to send sound to the next device. Hold and slide to pick one."
-        case .visualizer: return "Your song across the whole width. Tap it to go back, hold it to choose another one."
+        case .visualizer: return "Your song across the whole width. Tap it to go back, hold it to choose another one, or hold with two fingers for the colours."
         case .custom: return "Your own button. Hold it for more."
         }
     }
