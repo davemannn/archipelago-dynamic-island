@@ -39,7 +39,7 @@ enum LoginItem {
 }
 
 enum SettingsTab: String, CaseIterable {
-    case general = "General", look = "Themes", screen = "Screen Island", layout = "Touch Bar"
+    case general = "General", look = "Themes", screen = "Screen Island", extras = "Extras", layout = "Touch Bar"
     case tools = "Tools", lines = "Live Lines", banner = "Banner", music = "Now Playing", dock = "Dock", status = "Status"
 
     /// The sections inside the Touch Bar tab.
@@ -48,7 +48,7 @@ enum SettingsTab: String, CaseIterable {
     /// The tabs along the top. Without a Touch Bar, the banner and the music settings still
     /// matter for the screen island, so they get tabs of their own.
     @MainActor static var top: [SettingsTab] {
-        SystemTouchBar.isAvailable ? [.general, .look, .screen, .layout] : [.general, .look, .screen, .tools, .lines, .banner, .music]
+        SystemTouchBar.isAvailable ? [.general, .look, .screen, .extras, .layout] : [.general, .look, .screen, .extras, .tools, .lines, .banner, .music]
     }
 
     /// The tab along the top that this belongs to.
@@ -68,6 +68,7 @@ enum SettingsTab: String, CaseIterable {
         case .dock: return "dock.rectangle"
         case .status: return "cloud.sun"
         case .screen: return "macbook"
+        case .extras: return "star"
         }
     }
 }
@@ -98,6 +99,7 @@ struct SettingsView: View {
                 case .dock: dock
                 case .status: status
                 case .screen: screen
+                case .extras: ExtrasSettings()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -144,7 +146,7 @@ struct SettingsView: View {
                 Image(systemName: item.symbol).font(.system(size: 17)).frame(height: 22)
                 Text(item.rawValue).font(.system(size: 11))
             }
-            .frame(width: SystemTouchBar.isAvailable ? 100 : 94, height: 48)
+            .frame(width: SystemTouchBar.isAvailable ? 100 : 84, height: 48)
             .foregroundStyle(isOn ? Color.accentColor : .secondary)
             .background {
                 if isOn {
@@ -315,6 +317,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     Text("Themes colour both islands. Match my Mac follows light and dark mode and your accent colour.")
                         .foregroundStyle(.secondary)
+                    LookCodes()
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: 3), spacing: 18) {
                         ForEach([Theme.system] + Theme.premade) { theme in
                             ThemeCard(theme: theme, isOn: prefs.theme == theme.id) {
@@ -466,6 +469,20 @@ struct SettingsView: View {
         }
     }
 
+    private var eyeChoices: some View {
+        HStack(spacing: 5) {
+            ForEach(EyeKind.allCases) { kind in
+                Button { prefs.eyes = kind } label: {
+                    Eyes(kind: kind).frame(width: Eyes.size.width, height: Eyes.size.height).padding(.horizontal, 7).padding(.vertical, 5)
+                        .background(Capsule().fill(.black))
+                        .overlay(Capsule().strokeBorder(prefs.eyes == kind ? Color.accentColor : .clear, lineWidth: 2.5))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(PressStyle()).help(kind.name).accessibilityLabel(kind.name).accessibilityAddTraits(prefs.eyes == kind ? .isSelected : [])
+            }
+        }
+    }
+
     private var screenOptions: some View {
         Form {
             Section {
@@ -473,8 +490,20 @@ struct SettingsView: View {
             }
             Section("Opening") {
                 Toggle(isOn: $prefs.screenHover) { Named("Open on hover", "The island opens as soon as the pointer reaches it. When this is off, click it.") }
-                Toggle(isOn: $prefs.screenIdle) { Named("Keep a thin strip when idle", "Marks where the island is while nothing is going on. When this is off, the island only appears with music, a timer or a message.") }
+                Toggle(isOn: $prefs.screenIdle) { Named("Keep the island when idle", "Shows what you choose under Closed island, or a thin strip, while nothing is going on. When this is off, the island only appears with music, a timer or a message.") }
+                Toggle(isOn: $prefs.quiet) { Named("Quiet while something fills the screen", "Messages wait during a full-screen video, game or call, and come back as one when it's over. What can't wait still shows: a low battery, the end of the timer, a to-do that is due and a meeting about to start.\n\nThe last ones stay under Messages, behind the … button on the island.") }
                 Toggle(isOn: $prefs.screenFullScreen) { Named("Show over full-screen apps", "When this is off, the island hides while a video, a game or another app fills the screen.") }
+            }
+            .disabled(!prefs.screenIsland)
+            Section("Closed island") {
+                Picker("Left", selection: $prefs.closedLeft) { ForEach(ClosedSlot.allCases) { Text($0.name).tag($0) } }
+                Picker(selection: $prefs.closedRight) { ForEach(ClosedSlot.allCases) { Text($0.name).tag($0) } } label: {
+                    Named("Right", "What the closed island shows on both sides while no music plays and no timer runs. Set both to Nothing for a thin strip instead.\n\nWeather needs a city, which you choose \(SystemTouchBar.isAvailable ? "under Touch Bar › Status" : "at the bottom of this page").")
+                }
+                LabeledContent { eyeChoices } label: { Named("Eyes", "They look at the pointer and blink now and then. They stay still when Reduce Motion is on.") }
+                Picker(selection: $prefs.islandGlow) { ForEach(IslandGlowKind.allCases) { Text($0.name).tag($0) } } label: {
+                    Named("Glow around the island", "Light along its edge, in the colours of the album cover. It moves with the beat when Follow the beat is on, under Live Lines, and breathes slowly when it isn't.")
+                }
             }
             .disabled(!prefs.screenIsland)
             Section("Buttons") {

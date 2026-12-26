@@ -5,11 +5,13 @@ import AppKit
 enum Widget: Hashable, Identifiable {
     case media, previous, next, timer, memory, clips, apps, dock
     case banner, shelf, battery, awake, calendar, controls, status, weather, output, visualizer
+    case todo, grab, agents, maths
     case custom(String)          // one of the user's own, by its id
 
     static let builtIn: [Widget] = [
         .media, .previous, .next, .timer, .memory, .clips, .apps, .dock,
         .banner, .shelf, .battery, .awake, .calendar, .controls, .status, .weather, .output, .visualizer,
+        .todo, .grab, .agents, .maths,
     ]
 
     /// The name used in the saved layout.
@@ -52,6 +54,10 @@ enum Widget: Hashable, Identifiable {
         case .weather: return "Weather"
         case .output: return "Sound output"
         case .visualizer: return "Visualizer"
+        case .todo: return "To-do list"
+        case .grab: return "Copy text from the screen"
+        case .agents: return "Claude Code"
+        case .maths: return "Quick maths"
         case .custom: return custom?.name ?? "Button"
         }
     }
@@ -63,6 +69,7 @@ enum Widget: Hashable, Identifiable {
         case .controls: return "Bright. + volume"
         case .clips: return "Clipboard"
         case .status: return "Status"
+        case .grab: return "Copy text"
         default: return name
         }
     }
@@ -87,6 +94,10 @@ enum Widget: Hashable, Identifiable {
         case .weather: return "cloud.sun"
         case .output: return "hifispeaker.fill"
         case .visualizer: return "waveform.path"
+        case .todo: return "checklist"
+        case .grab: return "text.viewfinder"
+        case .agents: return "terminal"
+        case .maths: return "function"
         case .custom: return custom?.shownSymbol ?? "questionmark"
         }
     }
@@ -94,8 +105,8 @@ enum Widget: Hashable, Identifiable {
     var defaultPlace: Place {
         switch self {
         case .media, .next, .timer, .memory, .clips, .apps, .output: return .main
-        case .banner, .shelf, .battery, .awake, .calendar, .controls, .status, .custom: return .more
-        case .previous, .dock, .weather, .visualizer: return .off
+        case .banner, .shelf, .battery, .awake, .calendar, .controls, .status, .todo, .grab, .agents, .custom: return .more
+        case .previous, .dock, .weather, .visualizer, .maths: return .off
         }
     }
 
@@ -115,6 +126,10 @@ enum Widget: Hashable, Identifiable {
         case .weather: return .systemCyan
         case .output: return .systemMint
         case .visualizer: return .systemPurple
+        case .todo: return .systemYellow
+        case .grab: return .systemBlue
+        case .agents: return .systemOrange
+        case .maths: return .systemMint
         case .custom(let id):
             // Each of the user's own buttons keeps the same colour.
             let colors: [NSColor] = [.systemBlue, .systemPurple, .systemOrange, .systemTeal, .systemPink, .systemGreen]
@@ -143,6 +158,10 @@ enum Widget: Hashable, Identifiable {
         case .weather: return "Tap to open Weather. Hold to change the unit or the city."
         case .output: return "Tap to send sound to the next device. Hold and slide to pick one."
         case .visualizer: return "Your song across the whole width. Tap it to go back, hold it to choose another one, or hold with two fingers for the colours."
+        case .todo: return "How many things are left to do. Tap to open the list on the screen island. Hold to tick one off."
+        case .grab: return "Drag over anything on the screen, such as a picture or a video, and the text in it is copied. Control-Option-T does the same. Your Mac reads it by itself, nothing is sent."
+        case .agents: return "What Claude Code is doing: working, waiting for you, or ready. Tap to go to the window that needs you. Hold for all of them."
+        case .maths: return "Opens a line on the screen island for sums, percentages, units and currencies."
         case .custom: return "Your own button. Hold it for more."
         }
     }
@@ -151,8 +170,9 @@ enum Widget: Hashable, Identifiable {
     @MainActor var width: CGFloat {
         switch self {
         case .media: return CGFloat(Prefs.shared.mediaWidth)
-        case .previous, .next, .clips, .apps, .banner, .output, .visualizer: return 44
-        case .shelf: return 60
+        case .previous, .next, .clips, .apps, .banner, .output, .visualizer, .grab, .maths: return 44
+        case .shelf, .todo: return 60
+        case .agents: return 118
         case .timer: return 98
         case .memory: return SystemStats.buttonWidth
         case .dock: return 300
@@ -317,6 +337,26 @@ final class Prefs: ObservableObject {
     @Published var screenTrackPeek = load("screenTrackPeek", true) { didSet { save("screenTrackPeek", screenTrackPeek) } }
     @Published var shelf = load("shelf", true) { didSet { save("shelf", shelf) } }
     @Published var screenFullScreen = load("screenFullScreen", false) { didSet { save("screenFullScreen", screenFullScreen) } }
+
+    /// On both sides of the closed island while nothing plays.
+    @Published var closedLeft = ClosedSlot(rawValue: load("closedLeft", "eyes")) ?? .eyes { didSet { save("closedLeft", closedLeft.rawValue) } }
+    @Published var closedRight = ClosedSlot(rawValue: load("closedRight", "clock")) ?? .clock { didSet { save("closedRight", closedRight.rawValue) } }
+    @Published var eyes = EyeKind(rawValue: load("eyes", "round")) ?? .round { didSet { save("eyes", eyes.rawValue) } }
+    @Published var islandGlow = IslandGlowKind(rawValue: load("islandGlow", "music")) ?? .music { didSet { save("islandGlow", islandGlow.rawValue) } }
+    /// Messages wait while something fills the screen.
+    @Published var quiet = load("quiet", true) { didSet { save("quiet", quiet) } }
+
+    // Extras
+    /// Off until the user turns it on, because the title and the artist go to lrclib.net.
+    @Published var lyrics = load("lyrics", false) { didSet { save("lyrics", lyrics); Lyrics.shared.update() } }
+    @Published var lyricStyle = LyricStyle(rawValue: load("lyricStyle", "lines")) ?? .lines { didSet { save("lyricStyle", lyricStyle.rawValue) } }
+    @Published var agents = load("agents", true) { didSet { save("agents", agents); Agents.shared.update() } }
+    @Published var agentNotices = load("agentNotices", true) { didSet { save("agentNotices", agentNotices) } }
+    @Published var meetings = load("meetings", true) { didSet { save("meetings", meetings) } }
+    @Published var grabKey = load("grabKey", true) { didSet { save("grabKey", grabKey); Grab.setShortcut(grabKey) } }
+    /// Zero means no reminders.
+    @Published var waterMinutes = load("waterMinutes", 0.0) { didSet { save("waterMinutes", waterMinutes); Todos.shared.waitForWater() } }
+    @Published var scriptLinks = load("scriptLinks", false) { didSet { save("scriptLinks", scriptLinks) } }
 
     func widgets(in place: Place) -> [Widget] {
         slots.filter { $0.place == place }.map(\.widget)

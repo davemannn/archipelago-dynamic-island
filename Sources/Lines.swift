@@ -94,6 +94,8 @@ final class LinesView: NSView {
     private let coreHolder = CALayer()
     private let fade = CAGradientLayer()
     private let canvas = CALayer()                   // for the styles that are painted
+    private let shade = CALayer(), words = CATextLayer()       // the line being sung, on the Touch Bar
+    private var singing: AnyCancellable?
     private var painter: Painter?
     private var painting: Timer?
     private var latest = SoundPicture()
@@ -152,6 +154,12 @@ final class LinesView: NSView {
         coreHolder.compositingFilter = "plusL"
         layer?.addSublayer(coreHolder)
         layer?.addSublayer(canvas)
+        shade.backgroundColor = NSColor.black.withAlphaComponent(0.62).cgColor
+        shade.opacity = 0
+        words.alignmentMode = .center
+        words.truncationMode = .end
+        layer?.addSublayer(shade)
+        layer?.addSublayer(words)
         fade.colors = [NSColor.clear, .black, .black, .clear].map(\.cgColor)
         fade.locations = [0, 0.1, 0.9, 1]
         fade.startPoint = CGPoint(x: 0, y: 0.5)
@@ -170,6 +178,7 @@ final class LinesView: NSView {
         monitors.forEach(NSEvent.removeMonitor)
         monitors = []
         music = nil
+        singing = nil
         calm?.cancel()
         touches.stop()
         painting?.invalidate()
@@ -188,6 +197,11 @@ final class LinesView: NSView {
         }
         music = NowPlaying.shared.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
             MainActor.assumeIsolated { self?.follow() }
+        }
+        if !isOnScreen {
+            singing = Lyrics.shared.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.sing() }
+            }
         }
         drawnFor = .zero                     // a layer loses its animations when it leaves a window
         needsLayout = true
@@ -208,10 +222,42 @@ final class LinesView: NSView {
         pluck(at: min(bounds.width - 12, max(12, x)))
     }
 
+    // MARK: Words
+
+    /// The line of this moment, over the dimmed picture. It shrinks to fit.
+    private func sing() {
+        let text = bounds.width >= 180 ? Lyrics.shared.shown ?? "" : ""
+        guard words.string as? String ?? "" != text else { return }
+        let room = bounds.width - 40
+        var size: CGFloat = 16
+        func wide(_ size: CGFloat) -> CGFloat { (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: .semibold)]).width }
+        while size > 10, wide(size) > room { size -= 0.5 }
+        let font = NSFont.systemFont(ofSize: size, weight: .semibold), height = ceil(font.ascender - font.descender) + 1
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        words.contentsScale = window?.backingScaleFactor ?? 2
+        words.font = font
+        words.fontSize = size
+        words.foregroundColor = .white
+        words.frame = CGRect(x: 20, y: ((bounds.height - height) / 2).rounded(), width: max(0, room), height: height)
+        shade.frame = bounds
+        if !Motion.isReduced {
+            let change = CATransition()
+            change.type = .fade
+            change.duration = 0.2
+            words.add(change, forKey: "words")
+        }
+        words.string = text
+        CATransaction.commit()
+        shade.opacity = text.isEmpty ? 0 : 1
+        setAccessibilityLabel(text.isEmpty ? "Live lines" : text)
+    }
+
     // MARK: Drawing
 
     override func layout() {
         super.layout()
+        defer { if window != nil, !isOnScreen { sing() } }
         guard window != nil, bounds.width > 1, bounds.size != drawnFor else { return }
         drawnFor = bounds.size
         style = Prefs.shared.linesStyle

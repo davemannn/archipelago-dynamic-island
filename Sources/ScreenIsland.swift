@@ -1,5 +1,6 @@
 // The island at the top of the screen. It rests small, and opens when the pointer reaches it.
 import AppKit
+import Combine
 import SwiftUI
 
 /// What the rest of the app tells the island.
@@ -15,6 +16,9 @@ final class Live: ObservableObject {
     @Published var notice: Notice?
     @Published var clips: [String] = []      // in memory only, like the list it comes from
     @Published var outputSymbol = "hifispeaker.fill"
+    @Published var meeting: Meeting?         // the next one with a link
+    struct Message: Identifiable { let id = UUID(); let notice: Notice; let date = Date() }
+    @Published var messages: [Message] = []  // the last few, newest first, in memory only
 
     // Set by the app delegate.
     var toggleFocus: () -> Void = {}
@@ -24,6 +28,7 @@ final class Live: ObservableObject {
     var previewSaver: () -> Void = {}
     var willOpen: () -> Void = {}
     var openIslandSettings: () -> Void = {}
+    var openPage: (IslandPage) -> Void = { _ in }
     var copyClip: (String) -> Void = { _ in }
     var forgetClip: (String) -> Void = { _ in }
     var useOutput: (SoundOutput) -> Void = { _ in }
@@ -31,6 +36,8 @@ final class Live: ObservableObject {
     var perform: (Widget) -> Void = { _ in }
     var choices: (Widget) -> HoldContent? = { _ in nil }
     var notify: (_ symbol: String, _ text: String, _ color: Color?) -> Void = { _, _, _ in }
+    /// Urgent ones also show over a full-screen video. The others wait, or are left out if they aren't worth keeping.
+    var tell: (_ notice: Notice, _ isUrgent: Bool, _ isKept: Bool, _ page: IslandPage?) -> Void = { _, _, _, _ in }
 }
 
 @MainActor
@@ -59,10 +66,14 @@ final class IslandModel: ObservableObject {
     /// The size while closed.
     var restingSize: CGSize {
         let live = Live.shared, isPlaying = NowPlaying.shared.player != nil, hasTimer = live.focusEnd != nil
+        let hasWords = isPlaying && Lyrics.shared.state == .found
+        let slots = [Prefs.shared.closedLeft, Prefs.shared.closedRight].filter { $0 != .none }
         if let notch {
             // Messages go under the notch. Small things sit on both sides of it.
             if isOfferingDrop { return CGSize(width: max(260, notch.width + 60), height: notch.height + 34) }
             if live.notice != nil { return CGSize(width: max(320, notch.width + 100), height: notch.height + 28) }
+            if hasWords { return CGSize(width: notch.width + 160, height: notch.height + 26) }      // too long for beside it
+            if !isPlaying, !hasTimer, let widest = slots.map(\.width).max() { return CGSize(width: notch.width + (widest + 26) * 2, height: notch.height) }
             if isPlaying && Prefs.shared.screenSong { return CGSize(width: notch.width + 300, height: notch.height) }
             let side: CGFloat = hasTimer ? (isPlaying && Prefs.shared.showBars ? 92 : 68) : isPlaying ? 42 : 0
             return CGSize(width: notch.width + side * 2, height: notch.height)
@@ -70,8 +81,10 @@ final class IslandModel: ObservableObject {
         if isOfferingDrop { return CGSize(width: 260, height: 34) }
         let height = ScreenIsland.menuBarHeight
         if live.notice != nil { return CGSize(width: 300, height: height) }
+        if hasWords { return CGSize(width: 420, height: height) }
         if isPlaying && Prefs.shared.screenSong { return CGSize(width: 320, height: height) }
         if isPlaying || hasTimer { return CGSize(width: hasTimer ? 220 : 190, height: height) }
+        if !slots.isEmpty { return CGSize(width: slots.reduce(32) { $0 + $1.width } + (slots.count > 1 ? 24 : 0), height: height) }
         return CGSize(width: 90, height: 5)
     }
 
@@ -105,7 +118,20 @@ final class IslandModel: ObservableObject {
 @MainActor
 final class ScreenIsland {
     private final class Panel: NSPanel {
-        override var canBecomeKey: Bool { false }
+        /// Only for the pages with something to type in. The app you were in stays the active one.
+        var takesKeys = false
+        var leave: () -> Void = {}
+        override var canBecomeKey: Bool { takesKeys }
+        override func cancelOperation(_ sender: Any?) { leave() }
+        override func resignKey() { super.resignKey(); if takesKeys { leave() } }
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command {
+                let actions: [String: Selector] = ["x": #selector(NSText.cut(_:)), "c": #selector(NSText.copy(_:)), "v": #selector(NSText.paste(_:)),
+                                                   "a": #selector(NSText.selectAll(_:)), "z": Selector(("undo:"))]
+                if let action = actions[event.charactersIgnoringModifiers ?? ""], NSApp.sendAction(action, to: nil, from: self) { return true }
+            }
+            return super.performKeyEquivalent(with: event)
+        }
         override func constrainFrameRect(_ rect: NSRect, to screen: NSScreen?) -> NSRect { rect }
     }
 
@@ -163,8 +189,17 @@ final class ScreenIsland {
     private var staysUntil = Date.distantPast
     private var isFullScreen = false
     private var isMenuOpen = false           // a right-click menu may reach outside the island
+    private lazy var glow = IslandGlow(model)
+    private var isUrgent = false             // the message shows even over a full-screen app
+    private var noticePage: IslandPage?      // what opens when you go to the message
+    private var missed: [(notice: Live.Notice, page: IslandPage?)] = []
+    private var pageWatch: AnyCancellable?
+    private var isTyping: Bool { panel?.takesKeys == true && panel?.isKeyWindow == true }
 
     init() {
+        pageWatch = model.$page.combineLatest(model.$isOpen).receive(on: DispatchQueue.main).sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.followPage() }
+        }
         for (name, isOpen) in [(NSMenu.didBeginTrackingNotification, true), (NSMenu.didEndTrackingNotification, false)] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.isMenuOpen = isOpen }
@@ -183,26 +218,79 @@ final class ScreenIsland {
         guard prefs.screenIsland else {
             panel?.orderOut(nil)
             panel = nil
+            glow.hide()
             return
         }
-        if FullVisualizer.shared.isOpen {    // nothing on top of that
+        if FullVisualizer.shared.isOpen && !isUrgent {    // nothing on top of that
             panel?.orderOut(nil)
+            glow.hide()
             return
         }
         let hasContent = NowPlaying.shared.player != nil || Live.shared.focusEnd != nil
             || Live.shared.notice != nil || model.isOfferingDrop
         isFullScreen = FullScreen.isOn(Self.screen)
-        if !model.isOpen && ((!hasContent && !prefs.screenIdle) || (isFullScreen && !prefs.screenFullScreen)) {
+        if !model.isOpen && ((!hasContent && !prefs.screenIdle) || (isFullScreen && !prefs.screenFullScreen && !isUrgent)) {
             panel?.orderOut(nil)
+            glow.hide()
             return
         }
+        defer { catchUp() }
         let notch = Self.notch(of: Self.screen)
         if model.notch != notch { model.notch = notch }
         let panel = self.panel ?? makePanel()
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-        if prefs.screenFullScreen { panel.collectionBehavior.insert(.fullScreenAuxiliary) }
+        if prefs.screenFullScreen || isUrgent { panel.collectionBehavior.insert(.fullScreenAuxiliary) }
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + (FullVisualizer.shared.isOpen ? 5 : 3))
         panel.orderFrontRegardless()
         resize()
+        glow.update(behind: panel, on: Self.screen)
+    }
+
+    /// Notices when the sound can't be heard, and breathes instead.
+    func refreshGlow() { if let panel, panel.isVisible { glow.update(behind: panel, on: Self.screen) } }
+
+    // MARK: Typing
+
+    /// Takes the keyboard for the pages with a text field, and gives it back after them.
+    private func followPage() {
+        guard let panel else { return }
+        let wanted = model.isOpen && (model.page == .maths || model.page == .todo)
+        guard wanted != panel.takesKeys else { return }
+        panel.takesKeys = wanted
+        if wanted {
+            panel.makeKey()
+        } else if panel.isKeyWindow {
+            // A window that leaves for a moment hands the keyboard back to the app in front.
+            panel.orderOut(nil)
+            panel.orderFrontRegardless()
+        }
+    }
+
+    // MARK: Quiet
+
+    /// Something fills the screen, and the user wants to be left alone meanwhile.
+    private var isBusy: Bool { Prefs.shared.quiet && (FullVisualizer.shared.isOpen || FullScreen.isOn(Self.screen)) }
+
+    /// The app's messages. The rest of the time they show at once.
+    func tell(_ notice: Live.Notice, isUrgent: Bool = false, isKept: Bool = true, page: IslandPage? = nil) {
+        if isKept { Live.shared.messages = Array(([Live.Message(notice: notice)] + Live.shared.messages).prefix(20)) }
+        if !isUrgent, isBusy {
+            if isKept { missed.append((notice, page)) }
+        } else {
+            show(notice, isUrgent: isUrgent, page: page)
+        }
+    }
+
+    /// What came in while something filled the screen, as one message.
+    private func catchUp() {
+        guard !missed.isEmpty, Live.shared.notice == nil, !isBusy else { return }
+        let waited = missed
+        missed = []
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            if waited.count == 1 { self?.show(waited[0].notice, page: waited[0].page) } else {
+                self?.show(.init(symbol: "bell.badge.fill", text: "\(waited.count) messages while you were busy", color: nil), page: .messages)
+            }
+        }
     }
 
     /// Hides for a full-screen app and comes back after it. macOS shows the island there without being asked.
@@ -211,16 +299,20 @@ final class ScreenIsland {
     }
 
     /// Shows a short message, such as the charger being connected.
-    func show(_ notice: Live.Notice) {
+    func show(_ notice: Live.Notice, isUrgent: Bool = false, page: IslandPage? = nil) {
         noticeEnd?.cancel()
+        self.isUrgent = isUrgent
+        noticePage = page
         Live.shared.notice = notice
         update()
         let end = DispatchWorkItem { [weak self] in
             Live.shared.notice = nil
+            self?.isUrgent = false
+            self?.noticePage = nil
             self?.update()
         }
         noticeEnd = end
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: end)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (isUrgent ? 6 : 3.5), execute: end)
     }
 
     func setOpen(_ open: Bool) {
@@ -231,6 +323,7 @@ final class ScreenIsland {
             // Back to the first page, but files on the shelf and a running visualizer stay.
             let stays = model.page == .visualizer || (model.page == .shelf && (!Shelf.shared.items.isEmpty || model.isDropTarget))
             if !stays { model.page = .home }
+            if Live.shared.notice != nil, let page = noticePage { model.page = page }
             // Dragging can hide the pointer leaving, so also look once a second while open.
             let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.closeIfPointerLeft() }
@@ -291,13 +384,16 @@ final class ScreenIsland {
     }
 
     /// Opened from the menu, so the pointer isn't on it yet. It waits a few seconds for it.
-    func openFromMenu() {
+    func openFromMenu(_ page: IslandPage? = nil) {
+        guard Prefs.shared.screenIsland else { return SettingsWindow.show(.screen) }
+        if model.isOpen, let page { return model.show(page) }
         staysUntil = Date().addingTimeInterval(6)
         setOpen(true)
+        if let page { model.show(page) }
     }
 
     private func closeIfPointerLeft() {
-        guard staysUntil < Date(), !isMenuOpen, let panel, NSEvent.pressedMouseButtons == 0,
+        guard staysUntil < Date(), !isMenuOpen, !isTyping, let panel, NSEvent.pressedMouseButtons == 0,
               !panel.frame.insetBy(dx: -1, dy: -1).contains(NSEvent.mouseLocation) else { return }
         model.isDropTarget = false
         setOpen(false)
@@ -368,7 +464,7 @@ final class ScreenIsland {
             // One point of slack, because the pointer can rest on the very top edge.
             let isInside = panel.frame.insetBy(dx: -1, dy: -1).contains(NSEvent.mouseLocation)
             // Keep the shelf in place while something is dragged off it.
-            if !isInside && (NSEvent.pressedMouseButtons != 0 || self.isMenuOpen) { return }
+            if !isInside && (NSEvent.pressedMouseButtons != 0 || self.isMenuOpen || self.isTyping) { return }
             self.setOpen(isInside)
         }
         hoverCheck = work
@@ -391,6 +487,7 @@ final class ScreenIsland {
         host.dragMoved = { [weak self] in self?.dragMoved(to: $0) }
         host.dropped = { [weak self] in self?.dropped($0) }
         host.registerForDraggedTypes([.fileURL])
+        panel.leave = { [weak self] in self?.setOpen(false) }
         panel.contentView = host
         self.panel = panel
         place(model.size)
@@ -448,6 +545,7 @@ struct IslandView: View {
     @ObservedObject private var prefs = Prefs.shared
     @ObservedObject private var shelf = Shelf.shared
     @ObservedObject private var themes = Themes.shared
+    @ObservedObject private var lyrics = Lyrics.shared
     @Namespace private var space
     static let bannerHeight: CGFloat = 92
     static let shelfMargin: CGFloat = 32, airDropWidth: CGFloat = 104
@@ -483,7 +581,8 @@ struct IslandView: View {
 
     // MARK: Resting
 
-    private var isBelowNotch: Bool { model.isOfferingDrop || live.notice != nil }
+    private var hasWords: Bool { music.player != nil && lyrics.state == .found }
+    private var isBelowNotch: Bool { model.isOfferingDrop || live.notice != nil || hasWords }
 
     @ViewBuilder private var resting: some View {
         if model.isOfferingDrop {
@@ -500,6 +599,22 @@ struct IslandView: View {
             .foregroundStyle(ink)
             .padding(.horizontal, 18)
             .frame(maxHeight: .infinity)
+        } else if hasWords {
+            HStack(spacing: 8) {
+                artwork(side: 18, radius: 4)
+                let text = lyrics.shown ?? music.line
+                Text(text).font(.system(size: 13, weight: .semibold)).foregroundStyle(ink.opacity(lyrics.shown == nil ? 0.6 : 1))
+                    .lineLimit(1).minimumScaleFactor(0.7).id(text)
+                    .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 9)), removal: .opacity.combined(with: .offset(y: -9))))
+                    .frame(maxWidth: .infinity)
+                if let end = live.focusEnd {
+                    Text(timerInterval: Date()...max(end, Date()), countsDown: true).font(.system(size: 12, weight: .medium)).monospacedDigit()
+                        .foregroundStyle(ink).multilineTextAlignment(.trailing).frame(width: 44, alignment: .trailing)
+                }
+                if prefs.showBars { Bars(isMoving: music.isPlaying, color: NSColor(tint)).frame(width: 18, height: 16) }
+            }
+            .animation(.easeOut(duration: 0.25), value: lyrics.shown)
+            .padding(.horizontal, 15).frame(maxHeight: .infinity)
         } else if music.player != nil || live.focusEnd != nil {
             HStack(spacing: 6) {
                 if music.player != nil {
@@ -533,6 +648,14 @@ struct IslandView: View {
             }
             .padding(.horizontal, 15)
             .frame(maxHeight: .infinity)
+        } else if prefs.closedLeft != .none || prefs.closedRight != .none {
+            HStack(spacing: 0) {
+                let isAlone = prefs.closedLeft == .none || prefs.closedRight == .none
+                if prefs.closedLeft != .none { ClosedSlotView(slot: prefs.closedLeft, ink: ink) }
+                if !isAlone || model.notch != nil { Spacer(minLength: 0) }
+                if prefs.closedRight != .none { ClosedSlotView(slot: prefs.closedRight, ink: ink) }
+            }
+            .padding(.horizontal, 16).frame(maxHeight: .infinity)
         }
     }
 
@@ -573,6 +696,17 @@ struct IslandView: View {
                 StyleMenu()
                 IslandButton(symbol: "arrow.up.left.and.arrow.down.right", label: "Full screen", color: ink) { FullVisualizer.shared.open() }
             }
+        case .todo:
+            page("To-do") { TodoPage(ink: ink) } extra: {
+                WaterButton()
+                if Todos.shared.items.contains(where: \.isDone) { Button("Clear done") { Todos.shared.clearDone() } }
+            }
+        case .maths: page("Quick maths") { MathsPage(ink: ink) } extra: {}
+        case .agents: page("Claude Code") { AgentsPage(ink: ink) } extra: {}
+        case .messages: page("Messages") { MessagesPage(ink: ink) } extra: {
+                if !live.messages.isEmpty { Button("Clear") { live.messages = [] } }
+            }
+        case .more: page("Everything else") { MorePage(model: model, ink: ink) } extra: {}
         default: open
         }
     }

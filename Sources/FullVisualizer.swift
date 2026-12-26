@@ -133,6 +133,9 @@ final class FullVisualizer: ObservableObject {
         case 124: if !event.isARepeat { music.next(); wake() }
         case 125: step(1)
         case 126: step(-1)
+        case 37: if !event.isARepeat { Prefs.shared.lyrics.toggle(); wake() }      // L
+        case 33: Lyrics.shared.shift -= 0.25; wake()                 // [ and ]
+        case 30: Lyrics.shared.shift += 0.25; wake()
         default: return false
         }
         return true
@@ -149,11 +152,14 @@ private struct FullVisualizerView: View {
     @ObservedObject private var full = FullVisualizer.shared
     @ObservedObject private var music = NowPlaying.shared
     @ObservedObject private var prefs = Prefs.shared
+    @ObservedObject private var lyrics = Lyrics.shared
 
     var body: some View {
         ZStack(alignment: .bottom) {
             Color.black
-            HDPicture().accessibilityLabel("Visualizer")
+            let hasWords = lyrics.state == .found
+            HDPicture().accessibilityLabel("Visualizer").opacity(hasWords ? 0.5 : 1).animation(.easeInOut(duration: 0.8), value: hasWords)
+            if hasWords { FullLyrics().transition(.opacity) }
             controls
                 .onHover { full.isOnControls = $0 }
                 .padding(.bottom, 44)
@@ -192,14 +198,33 @@ private struct FullVisualizerView: View {
                 StyleMenu()
                 Picker("Colours", selection: $prefs.linesPaint) { ForEach(LinePaint.allCases) { Text($0.name).tag($0) } }
                     .labelsHidden().controlSize(.small).fixedSize()
-                if music.player != nil { Spacer() }
+                if music.player != nil {
+                    Spacer()
+                    words
+                }
                 button("arrow.down.right.and.arrow.up.left", "Leave full screen (esc)", 14) { full.close() }
             }
         }
         .padding(18)
-        .frame(width: 520)
+        .frame(width: 580)
         .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color(white: 0.09).opacity(0.86)))
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.12)))
+    }
+
+    @ViewBuilder private var words: some View {
+        if prefs.lyrics {
+            switch lyrics.state {
+            case .looking: Text("Looking for the words…").font(.system(size: 11)).foregroundStyle(.white.opacity(0.55))
+            case .none: Text("No words for this one").font(.system(size: 11)).foregroundStyle(.white.opacity(0.55))
+            case .found:
+                Picker("Words", selection: $prefs.lyricStyle) { ForEach(LyricStyle.allCases) { Text($0.name).tag($0) } }
+                    .labelsHidden().controlSize(.small).fixedSize()
+                if lyrics.shift != 0 { Text(String(format: "%+.2g s", lyrics.shift)).font(.system(size: 11)).monospacedDigit().foregroundStyle(.white.opacity(0.55)) }
+            case .off: EmptyView()
+            }
+        }
+        button(prefs.lyrics ? "quote.bubble.fill" : "quote.bubble",
+               prefs.lyrics ? "Hide the lyrics (L). Too early or late? Press [ or ]" : "Show the lyrics (L). The title and artist go to lrclib.net to find them", 14) { prefs.lyrics.toggle() }
     }
 
     private var cover: some View {

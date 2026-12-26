@@ -3,6 +3,7 @@
 // and a macOS update may break it.
 import AppKit
 import ApplicationServices
+import Combine
 import EventKit
 import IOKit.ps
 import IOKit.pwr_mgt
@@ -256,6 +257,11 @@ enum Icons {
 
     static let banner = Icon("paintbrush.pointed.fill", fallback: "Banner", label: "Name banner")
     static let visualizer = Icon("waveform.path", fallback: "∿", label: "Visualizer")
+    static let todo = Icon("checklist", fallback: "To-do", label: "To-do list")
+    static let grab = Icon("text.viewfinder", fallback: "Text", label: "Copy text from the screen")
+    static let agents = Icon("terminal", fallback: "Claude", label: "Claude Code")
+    static let maths = Icon("function", fallback: "Maths", label: "Quick maths")
+    static let join = Icon("video.fill", fallback: "", label: "Join the meeting")
     static let shelf = Icon("tray", fallback: "Shelf", label: "File shelf")
     static let shelfFull = Icon("tray.full", fallback: "Shelf", label: "File shelf")
     static let airDrop = Icon("dot.radiowaves.left.and.right", fallback: "", label: "Send with AirDrop")
@@ -351,6 +357,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
     private let calendarButton = BarButton()
     private let weatherButton = BarButton()
     private let shelfButton = BarButton()
+    private let todoButton = BarButton()
+    private let agentsButton = BarButton()
+    private var meetingTimer: Timer?
+    private var wordsWatch: AnyCancellable?
     private let dragWatcher = DragWatcher()
     private let mediaView = MediaView()
     private var widths: [(button: BarButton, widget: Widget, limit: NSLayoutConstraint)] = []
@@ -380,6 +390,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenu()
+        buildEditMenu()
         trayButton.target = self
         trayButton.action = #selector(openIsland)
         wire(timerButton, #selector(toggleFocus))
@@ -389,10 +400,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         wire(calendarButton, #selector(calendarTapped))
         wire(weatherButton, #selector(openWeather))
         wire(shelfButton, #selector(openShelf))
+        wire(todoButton, #selector(openTodo))
+        wire(agentsButton, #selector(openAgent))
         calendarButton.lineBreakMode = .byTruncatingTail
         // Fixed widths, so a changing value never moves the buttons beside it.
         for (button, widget) in [(timerButton, Widget.timer), (systemButton, .memory), (batteryButton, .battery), (awakeButton, .awake),
-                                 (calendarButton, .calendar), (weatherButton, .weather), (shelfButton, .shelf)] {
+                                 (calendarButton, .calendar), (weatherButton, .weather), (shelfButton, .shelf), (todoButton, .todo), (agentsButton, .agents)] {
             button.font = SystemStats.font
             let width = button.widthAnchor.constraint(equalToConstant: widget.width)
             width.isActive = true
@@ -417,6 +430,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         saver.stop = { [weak self] in self?.stopSaver() }
         Live.shared.previewSaver = { [weak self] in self?.saver.preview() }
         connectScreenIsland()
+        connectExtras()
         NowPlaying.shared.onChange = { [weak self] isNew in self?.musicChanged(isNew) }
         NowPlaying.shared.start()
         let center = NotificationCenter.default
@@ -435,6 +449,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         updateCalendarLabel()
         updateWeatherLabel()
         updateShelfLabel()
+        updateTodoLabel()
+        updateAgentsLabel()
         watchPower()
         SoundOutput.watch { [weak self] in self?.outputChanged() }
         refresh()
@@ -476,6 +492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             menu.addItem(withTitle: "Show Name Banner on Touch Bar", action: #selector(openBanner), keyEquivalent: "").target = self
         }
         menu.addItem(withTitle: "Open Screen Island", action: #selector(openScreenIsland), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Copy Text from Screen", action: #selector(grabText), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Clear Clipboard History", action: #selector(clearClips),
                      keyEquivalent: "").target = self
         menu.addItem(.separator())
@@ -486,6 +503,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         menu.addItem(withTitle: "Quit \(appName)",
                      action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
+    }
+
+    /// Never shown, because the app has no menus of its own. It makes copy and paste work in text fields.
+    private func buildEditMenu() {
+        let menu = NSMenu(), edit = NSMenuItem(), items = NSMenu(title: "Edit")
+        items.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        items.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        items.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        items.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        items.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        items.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        edit.submenu = items
+        menu.addItem(NSMenuItem())
+        menu.addItem(edit)
+        NSApp.mainMenu = menu
     }
 
     @objc private func openGuide() { GuideWindow.show() }
@@ -511,6 +543,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             self?.screenIsland.setOpen(false)
             SettingsWindow.show(.screen)
         }
+        live.openPage = { [weak self] in self?.screenIsland.openFromMenu($0) }
         live.copyClip = { text in
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
@@ -524,6 +557,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             if !Prefs.shared.screenIsland && color == .red { NSSound.beep() }
             self?.screenIsland.show(.init(symbol: symbol, text: text, color: color))
         }
+        live.tell = { [weak self] in self?.screenIsland.tell($0, isUrgent: $1, isKept: $2, page: $3) }
         FullVisualizer.shared.changed = { [weak self] in
             self?.screenIsland.setOpen(false)
             self?.screenIsland.update()
@@ -538,6 +572,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         dragWatcher.changed = { [weak self] in self?.screenIsland.offerDrop($0) }
         dragWatcher.set(Prefs.shared.screenIsland && Prefs.shared.shelf)
         screenIsland.update()
+    }
+
+    // MARK: To-dos, agents, copied text and scripts
+
+    private func connectExtras() {
+        let island = screenIsland
+        Todos.shared.changed = { [weak self] in self?.updateTodoLabel() }
+        Todos.shared.remind = { symbol, text in
+            // Water can wait for the end of the video, or be skipped.
+            let isWater = symbol == "drop.fill"
+            island.tell(.init(symbol: symbol, text: text, color: isWater ? .cyan : .yellow), isUrgent: !isWater, isKept: !isWater, page: .todo)
+            if !isWater { NSSound(named: "Glass")?.play() }
+        }
+        Todos.shared.waitForWater()
+        Agents.shared.changed = { [weak self] in self?.updateAgentsLabel() }
+        Agents.shared.tell = { symbol, text, color in
+            guard Prefs.shared.agentNotices else { return }
+            island.tell(.init(symbol: symbol, text: text, color: color), page: .agents)
+        }
+        Agents.shared.update()
+        Lyrics.shared.start()
+        wordsWatch = Lyrics.shared.$state.receive(on: DispatchQueue.main).sink { _ in MainActor.assumeIsolated { island.update() } }
+        Grab.setShortcut(Prefs.shared.grabKey)
+        NotificationCenter.default.addObserver(self, selector: #selector(calendarChanged), name: .EKEventStoreChanged, object: nil)
+    }
+
+    private func updateTodoLabel() { Icons.todo.show(on: todoButton, text: "\(Todos.shared.open.count)") }
+    @objc private func openTodo() { screenIsland.openFromMenu(.todo) }
+    @objc private func openMaths() { screenIsland.openFromMenu(.maths) }
+    @objc private func grabText() { Grab.start() }
+
+    private func updateAgentsLabel() {
+        let agents = Agents.shared
+        Icons.agents.show(on: agentsButton, text: agents.summary)
+        agentsButton.bezelColor = agents.waiting > 0 ? .systemOrange : agents.working > 0 ? theme.activeButton : BarButton.face(.agents)
+    }
+
+    /// The one that waits comes first in the list, then those at work.
+    @objc private func openAgent() {
+        if let first = Agents.shared.all.first { Agents.shared.open(first) } else { Live.shared.notify("terminal", "Claude Code isn't running", nil) }
+    }
+
+    /// From a script: open "archipelago://show?text=Done". Nothing happens until it is turned on in the settings.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard Prefs.shared.scriptLinks else { return }
+        for link in urls.prefix(3).compactMap(ScriptLink.init) {
+            switch link {
+            case .show(let text, let symbol, let color): screenIsland.tell(.init(symbol: symbol, text: text, color: color.flatMap { ScriptLink.colors[$0] }), page: .messages)
+            case .open(let page): screenIsland.openFromMenu(page)
+            }
+        }
     }
 
     // MARK: Settings
@@ -558,9 +643,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         updateTimerLabel()
         updateBatteryLabel()
         updateAwakeLabel()
-        Icons.calendar.show(on: calendarButton, text: calendarText)
+        showCalendar()
         updateWeatherLabel()
         updateShelfLabel()
+        updateTodoLabel()
+        updateAgentsLabel()
         updateSystemLabel()
     }
 
@@ -736,6 +823,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
                           HoldChoice(title: "Date & Time") { self?.openSettings("com.apple.Date-Time-Settings.extension") },
                           HoldChoice(title: "Battery") { self?.openBatterySettings() }])
             }
+        case .todo: return todoButton
+        case .agents: return agentsButton
+        case .grab: return iconButton(Icons.grab, #selector(grabText), as: .grab)
+        case .maths: return iconButton(Icons.maths, #selector(openMaths), as: .maths)
         case .custom: return makeCustom(widget)
         case .controls:
             let stack = NSStackView(views: [
@@ -1048,7 +1139,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         if let statusView, statusView.window != nil { statusView.update() }
         if let dockView, dockView.window != nil { dockView.updateBadges() }
         if dockPage.window != nil { dockPage.updateBadges() }
-        if weatherButton.window != nil { updateWeatherLabel() }
+        if weatherButton.window != nil || (showsWeatherClosed && !Prefs.shared.city.isEmpty) { updateWeatherLabel() }
+        screenIsland.refreshGlow()
     }
 
     private func updateSystemLabel() {
@@ -1090,7 +1182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         updateTray()
         let music = NowPlaying.shared
         if isNewTrack, music.isPlaying, Prefs.shared.screenTrackPeek, !screenIsland.model.isOpen {
-            screenIsland.show(.init(symbol: "music.note", text: music.line, color: nil))
+            screenIsland.tell(.init(symbol: "music.note", text: music.line, color: nil), isKept: false)
         } else {
             screenIsland.update()
         }
@@ -1146,9 +1238,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
 
     // MARK: Weather
 
+    private var showsWeatherClosed: Bool { Prefs.shared.closedLeft == .weather || Prefs.shared.closedRight == .weather }
+
     private func updateWeatherLabel() {
         let place = Prefs.shared.slots.first { $0.widget == .weather }?.place
-        guard place != .off || Prefs.shared.islandTools.contains(.weather) else { return }
+        guard place != .off || Prefs.shared.islandTools.contains(.weather) || showsWeatherClosed else { return }
         let weather = Weather.shared
         weather.updateIfNeeded { [weak self] in self?.updateWeatherLabel() }
         let text = Prefs.shared.city.isEmpty ? "Choose city" : weather.temperature.map { "\($0)°" } ?? "–°"
@@ -1189,8 +1283,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             updateTimerLabel()
             Icons.focus.show(on: timerButton, text: "Done!")
             NSSound(named: "Glass")?.play()
-            screenIsland.show(.init(symbol: "checkmark.circle.fill",
-                                    text: "Focus done. Take a break", color: .green))
+            screenIsland.tell(.init(symbol: "checkmark.circle.fill",
+                                    text: "Focus done. Take a break", color: .green), isUrgent: true)
             openIsland()                 // the island pops open by itself
         } else {
             updateTimerLabel()
@@ -1271,11 +1365,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             && old.percent > lowBatteryPercent && battery.percent <= lowBatteryPercent
         if battery.isPluggedIn != old.isPluggedIn || becameLow {
             powerFlashEnd = Date().addingTimeInterval(4)
-            screenIsland.show(.init(
+            screenIsland.tell(.init(
                 symbol: battery.isPluggedIn ? "bolt.fill" : becameLow ? "battery.25" : "battery.75",
                 text: (battery.isPluggedIn ? "Charging " : becameLow ? "Low battery " : "On battery ")
                     + "\(battery.percent)%",
-                color: battery.isPluggedIn ? .green : becameLow ? .red : nil))
+                color: battery.isPluggedIn ? .green : becameLow ? .red : nil), isUrgent: becameLow)
             updateTray()                 // the regular refresh puts the usual icon back
         }
     }
@@ -1343,17 +1437,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         return status == .authorized
     }
 
-    /// Reads the calendar only when the page opens.
+    /// Reads the calendar when the page opens, or when macOS says it changed.
     private func updateCalendarLabel() {
         guard canReadCalendar else {
             calendarText = "Show next event"
-            Icons.calendar.show(on: calendarButton, text: calendarText)
+            showCalendar()
             return
         }
         let text = nextEvents().first.map(Self.describe)
         calendarText = text ?? "No events in 24h"
-        Icons.calendar.show(on: calendarButton, text: calendarText)
         Live.shared.nextEvent = text
+        waitForMeeting()
+        showCalendar()
+    }
+
+    /// Close to a meeting, the button becomes the way in.
+    private func showCalendar() {
+        if let meeting = Live.shared.meeting, meeting.isNow {
+            Icons.join.show(on: calendarButton, text: "Join " + meeting.title)
+            calendarButton.bezelColor = .systemGreen.blended(withFraction: 0.3, of: .black)
+        } else {
+            Icons.calendar.show(on: calendarButton, text: calendarText)
+            calendarButton.bezelColor = BarButton.face(.calendar)
+        }
+    }
+
+    @objc private func calendarChanged() {
+        // These come in bunches.
+        NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(readCalendar), object: nil)
+        perform(#selector(readCalendar), with: nil, afterDelay: 1)
+    }
+
+    @objc private func readCalendar() { if canReadCalendar { updateCalendarLabel() } }
+
+    /// Finds the next meeting with a link, and wakes up once: ten minutes before it, a minute before, or at its end.
+    private func waitForMeeting() {
+        let now = Date()
+        let search = eventStore.predicateForEvents(withStart: now, end: now.addingTimeInterval(24 * 60 * 60), calendars: nil)
+        let next = eventStore.events(matching: search).compactMap(Meeting.init).filter { $0.end > now }.min { $0.start < $1.start }
+        if Live.shared.meeting != next { Live.shared.meeting = next }
+        meetingTimer?.invalidate()
+        // Look again in the morning, even when the calendar doesn't change.
+        let moments = next.map { [$0.start - 600, $0.start - 60, $0.end] } ?? []
+        let wake = moments.filter { $0 > now + 0.5 }.min() ?? now + 6 * 3600
+        let timer = Timer(fire: wake, interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let next, abs(next.start.timeIntervalSinceNow - 60) < 45, Prefs.shared.meetings {
+                    self.screenIsland.tell(.init(symbol: "video.fill", text: "\(next.title) starts in a minute", color: .green), isUrgent: true, page: .home)
+                }
+                self.updateCalendarLabel()
+            }
+        }
+        timer.tolerance = 2
+        RunLoop.main.add(timer, forMode: .common)
+        meetingTimer = timer
     }
 
     private func nextEvents() -> [EKEvent] {
@@ -1368,11 +1506,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         event.startDate.formatted(date: .omitted, time: .shortened) + " " + (event.title ?? "Event")
     }
 
+    private func openCalendarApp() {
+        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/System/Applications/Calendar.app"), configuration: .init(), completionHandler: nil)
+    }
+
     @objc private func calendarTapped() {
-        if canReadCalendar {
-            NSWorkspace.shared.openApplication(
-                at: URL(fileURLWithPath: "/System/Applications/Calendar.app"),
-                configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+        if let meeting = Live.shared.meeting, meeting.isNow {
+            NSWorkspace.shared.open(meeting.url)
+        } else if canReadCalendar {
+            openCalendarApp()
         } else if EKEventStore.authorizationStatus(for: .event) == .notDetermined {
             NSApp.activate(ignoringOtherApps: true)
             let done: @Sendable (Bool, (any Error)?) -> Void = { [weak self] _, _ in
@@ -1430,6 +1572,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         case .output: nextOutput()
         case .memory: openActivityMonitor()
         case .custom: widget.custom?.run()
+        case .grab:
+            // The island would be in the way of what is under it.
+            screenIsland.setOpen(false)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { Grab.start() }
         default: break
         }
     }
@@ -1494,9 +1640,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         calendarButton.hold = { [weak self] in
             guard let self, self.canReadCalendar else { return nil }
             let events = self.nextEvents().prefix(4)
-            return .choices(events.map { event in
-                HoldChoice(title: Self.describe(event)) { self.calendarTapped() }
+            let join = Live.shared.meeting.map { meeting in
+                [HoldChoice(title: "Join " + meeting.title, image: Icons.join.image) { NSWorkspace.shared.open(meeting.url) }]
+            } ?? []
+            return .choices(join + events.map { event in
+                HoldChoice(title: Self.describe(event)) { self.openCalendarApp() }
             })
+        }
+        todoButton.hold = {
+            let open = Todos.shared.open.prefix(5)
+            guard !open.isEmpty else { return nil }
+            return .choices(open.map { item in HoldChoice(title: String(item.text.prefix(24)), image: NSImage(systemSymbolName: "circle", accessibilityDescription: "Not done")) { Todos.shared.toggle(item.id) } })
+        }
+        agentsButton.hold = {
+            let all = Agents.shared.all.prefix(5)
+            guard !all.isEmpty else { return nil }
+            return .choices(all.map { agent in HoldChoice(title: "\(agent.folder): \(agent.stateName)") { Agents.shared.open(agent) } })
         }
         weatherButton.hold = {
             .choices([HoldChoice(title: "°C", isCurrent: !Prefs.shared.fahrenheit) { Prefs.shared.fahrenheit = false },

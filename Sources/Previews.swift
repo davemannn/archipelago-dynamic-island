@@ -223,6 +223,8 @@ struct WidgetPicture: View {
             .frame(width: widget.width, alignment: .leading).clipped()
         case .custom: if let button = widget.custom { CustomPicture(button: button) }
         case .output: key(widget.width) { icon(SoundOutput.current?.symbol ?? widget.symbol) }
+        case .todo: key(widget.width) { labelled("checklist", "\(Todos.shared.open.count)") }
+        case .agents: key(widget.width) { labelled("terminal", Agents.shared.summary) }
         default: key(widget.width) { icon(widget.symbol) }
         }
     }
@@ -294,6 +296,8 @@ struct ScreenIslandPreview: View {
         .onChange(of: live.focusEnd) { _ in resize() }
         .onChange(of: live.notice) { _ in resize() }
         .onChange(of: prefs.screenIdle) { _ in resize() }
+        .onChange(of: prefs.closedLeft) { _ in resize() }
+        .onChange(of: prefs.closedRight) { _ in resize() }
     }
 
     private func show(notch: Bool) {

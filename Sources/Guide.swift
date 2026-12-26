@@ -71,7 +71,7 @@ enum GuideWindow {
 
 enum GuideTopic: String, CaseIterable, Identifiable {
     case start = "Start here", touches = "Tap, hold, swipe", buttons = "What each button does", arrange = "Make it yours"
-    case island = "Screen island", shelf = "Files and AirDrop", fun = "Banner and live lines"
+    case island = "Screen island", extras = "Extras", shelf = "Files and AirDrop", fun = "Banner and live lines"
     case permissions = "Permissions", trouble = "If something's off"
     var id: String { rawValue }
 
@@ -86,6 +86,7 @@ enum GuideTopic: String, CaseIterable, Identifiable {
         case .buttons: return "square.grid.2x2"
         case .arrange: return "slider.horizontal.3"
         case .island: return "macbook"
+        case .extras: return "star"
         case .shelf: return "tray"
         case .fun: return "sparkles"
         case .permissions: return "lock.shield"
@@ -181,8 +182,19 @@ struct GuideView: View {
             ScreenIslandPreview()
             tip("cursorarrow.motionlines", "Open and close", "Move the pointer to the top middle of the screen. Move it away to close.")
             tip("music.note", "Music", "Works with Music, Spotify and browsers. The song scrolls by while the island is closed. Click the cover to open the player.")
-            tip("doc.on.clipboard", "Everything else", "The row of buttons opens your clipboard history, file shelf, visualizer and more. The visualizer can fill the whole screen: the button is at the bottom right of its page. Right-click a button for more choices. Choose and arrange them in Settings › Screen Island.")
-            tip("bell", "Messages", "The charger, a low battery, the end of the focus timer and new tracks show here for a moment.")
+            tip("doc.on.clipboard", "Everything else", "The row of buttons opens your clipboard history, file shelf, visualizer and more. The visualizer can fill the whole screen: the button is at the bottom right of its page. What has no place on the row is behind the … button. Right-click a button for more choices. Choose and arrange them in Settings › Screen Island.")
+            tip("bell", "Messages", "The charger, a low battery, the end of the focus timer and new tracks show here for a moment. During a full-screen video they wait, except the ones that can't. The … button has the last twenty.")
+            tip("eyes", "While nothing plays", "Choose what the closed island shows on both sides: the eyes, the time, the weather, the battery and more.")
+        case .extras:
+            tip("quote.bubble", "Lyrics", "The line being sung, in the closed island, \(hasBar ? "on the Touch Bar " : "")and over the visualizer in full screen. In full screen, L turns them on and off, and [ and ] move them if they come too late or too early. Off until you turn them on.")
+            tip("terminal", "Claude Code", "See which sessions are working, waiting for you or ready. Click one to go to its window.")
+            tip("video", "Join a meeting", "From ten minutes before a calendar event with a link, the event becomes a Join button.")
+            tip("text.viewfinder", "Copy text from the screen", "Press Control-Option-T and drag over a picture or a video. The text in it is copied.")
+            tip("function", "Quick maths", "Type 18% of 2400, 5 miles to km, 3 lakh + 20k or 500 usd to inr. Return copies the answer, esc closes it.")
+            tip("checklist", "To-dos and water", "Type Call mum tomorrow 6pm and you get a reminder then. The drop counts your glasses of water.")
+            tip("app.badge", "Your own scripts", "A script can show a message on the island. Turn it on under Extras, where there is an example to copy.")
+            tip("square.and.arrow.up", "Look codes", "Share your theme, banner and visualizer as one line of text, under Themes.")
+            Button("Open the Extras settings") { SettingsWindow.show(.extras) }
         case .shelf:
             tip("tray.and.arrow.down", "Park a file", "Start dragging a file and the island grows. Drop the file on the left side to keep it there for later.")
             tip("dot.radiowaves.left.and.right", "Send it with AirDrop", "Drop it on the AirDrop box instead and the AirDrop window opens with it. Click the box to send everything on the shelf, or to choose files when the shelf is empty.")
@@ -209,7 +221,8 @@ struct GuideView: View {
             }
             tip("calendar", "Calendars", "For your next event. macOS asks when you first tap that button.")
             tip("music.note", "Automation", "macOS may ask before \(appName) controls Music or Spotify.")
-            tip("wifi", "What goes online", "Only the weather, and only after you choose a city.")
+            tip("wifi", "What goes online", "The weather, after you choose a city. The title and artist of songs, to lrclib.net, after you turn on lyrics. Exchange rates, from open.er-api.com, when you convert money; what you typed is not sent. Nothing else.")
+            tip("text.viewfinder", "Screen Recording", "Only to copy text from the screen. macOS asks the first time you use it.")
             tip("doc.on.clipboard", "Clipboard", "Kept in memory only, never saved. What password managers mark as secret is skipped.")
         case .trouble:
             if hasBar {

@@ -2,7 +2,7 @@
 import AppKit
 import SwiftUI
 
-enum IslandPage: Equatable { case home, shelf, clips, apps, controls, stats, visualizer }
+enum IslandPage: Equatable { case home, shelf, clips, apps, controls, stats, visualizer, todo, maths, agents, messages, more }
 
 /// What the open island shows while nothing plays.
 enum IslandIdle: String, CaseIterable, Identifiable {
@@ -21,7 +21,7 @@ enum IslandIdle: String, CaseIterable, Identifiable {
 extension Widget {
     /// Everything that can go on the island's row, readings first. Music has its own place there.
     @MainActor static var forIsland: [Widget] {
-        [.battery, .memory, .calendar, .weather, .shelf, .clips, .visualizer, .timer, .awake, .apps, .controls, .output]
+        [.battery, .memory, .calendar, .weather, .shelf, .clips, .visualizer, .timer, .awake, .apps, .controls, .output, .todo, .maths, .grab, .agents]
             + Prefs.shared.buttons.map { .custom($0.id) }
     }
     static let islandDefault: [Widget] = [.battery, .memory, .calendar, .shelf, .clips, .visualizer, .awake]
@@ -37,6 +37,9 @@ extension Widget {
         case .controls: return .controls
         case .memory: return .stats
         case .visualizer: return .visualizer
+        case .todo: return .todo
+        case .maths: return .maths
+        case .agents: return .agents
         default: return nil
         }
     }
@@ -73,6 +76,9 @@ struct IslandTools: View {
         var list = prefs.islandTools.filter { ($0 != .shelf || prefs.shelf) && ($0 != .battery || live.battery != nil) }
         // A running timer always has a way to stop it.
         if live.focusEnd != nil, !list.contains(.timer) { list.append(.timer) }
+        if live.meeting?.isNow == true, !list.contains(.calendar) { list.append(.calendar) }      // and a meeting a way in
+        // The way into a meeting needs the room.
+        if live.meeting?.isNow == true { list.removeAll { $0 == .memory } }
         return list
     }
 
@@ -89,6 +95,7 @@ struct IslandTools: View {
                 }
             }
             .frame(height: 24)
+            IslandButton(symbol: "ellipsis", label: "Everything else", color: ink) { model.show(.more) }
             IslandButton(symbol: "gearshape", label: "Settings", color: ink) { live.openSettings() }
         }
         .buttonStyle(.plain)
@@ -116,7 +123,13 @@ struct IslandTools: View {
         case .memory:
             Button { model.show(.stats) } label: { StatsLabel(color: prefs.islandColors ? color(.memory) : nil) }.help("System stats")
         case .calendar:
-            if let event = live.nextEvent {
+            if let meeting = live.meeting, meeting.isNow {
+                Button { NSWorkspace.shared.open(meeting.url) } label: {
+                    Label("Join \(meeting.title)", systemImage: "video.fill").lineLimit(1).foregroundStyle(.white)
+                        .padding(.horizontal, 9).frame(height: 22).background(Capsule().fill(.green.opacity(0.75))).frame(maxWidth: 170, alignment: .leading)
+                }
+                .help("Opens the \(meeting.service) link")
+            } else if let event = live.nextEvent {
                 Button { live.openCalendar() } label: {
                     Label { Text(event) } icon: { Image(systemName: "calendar").foregroundStyle(color(.calendar).opacity(0.8)) }
                         .lineLimit(1).frame(maxWidth: 130, alignment: .leading)
@@ -395,6 +408,40 @@ struct StatsPage: View {
     }
 }
 
+/// Whatever has no place on the row, with its name.
+struct MorePage: View {
+    @ObservedObject var model: IslandModel
+    @ObservedObject private var prefs = Prefs.shared
+    let ink: Color
+
+    var body: some View {
+        let rest = Widget.forIsland.filter { !prefs.islandTools.contains($0) && !$0.isReading && ($0 != .shelf || prefs.shelf) && ($0 != .agents || prefs.agents) }
+        ScrollView(.vertical, showsIndicators: false) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 6) {
+                ForEach(rest) { widget in
+                    tile(widget.symbol, widget.shortName, prefs.islandColors ? Color(nsColor: widget.color) : ink) {
+                        if let page = widget.islandPage { model.show(page) } else { Live.shared.perform(widget) }
+                    }
+                    .choices(for: widget)
+                }
+                tile("bell", "Messages", ink) { model.show(.messages) }
+            }
+        }
+    }
+
+    private func tile(_ symbol: String, _ name: String, _ color: Color, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            VStack(spacing: 4) {
+                Image(systemName: symbol).font(.system(size: 16, weight: .medium)).foregroundStyle(color).frame(height: 20)
+                Text(name).font(.system(size: 10, weight: .medium)).foregroundStyle(ink.opacity(0.75)).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(ink.opacity(0.07))).contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle()).accessibilityLabel(name)
+    }
+}
+
 struct VisualizerBox: View {
     var body: some View {
         LinesPicture(isExpanded: true).padding(.vertical, 4)
@@ -426,7 +473,7 @@ struct IslandToolsEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Named("On the island", "Drag to change the order, click to take one off. Readings such as the battery always go on the left, buttons on the right. If there are many, the row scrolls sideways.\n\nRight-click a button on the island for the choices you get by holding it on the Touch Bar.")
+                Named("On the island", "Drag to change the order, click to take one off. Readings such as the battery always go on the left, buttons on the right. If there are many, the row scrolls sideways. Whatever you take off is still behind the … button.\n\nRight-click a button on the island for the choices you get by holding it on the Touch Bar.")
                 Spacer()
                 Button("Reset") { set(Widget.islandDefault) }.controlSize(.small).disabled(prefs.islandTools == Widget.islandDefault)
             }

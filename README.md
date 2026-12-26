@@ -6,7 +6,7 @@
 
 **The open-source dynamic island for Mac, on your screen and on your Touch Bar.**
 
-Music, clipboard history, a file shelf with AirDrop, a focus timer and music visualizers,
+Music and lyrics, clipboard history, a file shelf with AirDrop, to-dos, a focus timer and music visualizers,
 at the top of any Mac, with or without a notch. Native Swift. No Electron. No Xcode needed.
 
 [![Check](https://github.com/davemannn/archipelago-dynamic-island/actions/workflows/check.yml/badge.svg)](https://github.com/davemannn/archipelago-dynamic-island/actions/workflows/check.yml)
@@ -29,7 +29,8 @@ things when you reach for them.
 
 - **Works on Macs with and without a notch**, and with or without a Touch Bar.
 - **Light.** Animations run in Core Animation, and idle views stop drawing.
-- **Private.** No account and no tracking. Only the weather goes online, and only after you pick a city.
+- **Private.** No account and no tracking. Only the weather, lyrics and exchange rates go online, each only after you
+  ask for it. See [what goes online](#what-goes-online).
 
 ## Features
 
@@ -45,9 +46,26 @@ Move the pointer to the top middle of the screen and it opens.
 | **Focus timer** | Counts down in the island |
 | **Live messages** | Charger, low battery, new tracks and a finished timer |
 | **System stats** | CPU, memory and temperature |
+| **Lyrics** | The line being sung, in the closed island, on the Touch Bar, and in full screen word by word. Off until you turn it on |
+| **Claude Code** | Which sessions are working, waiting for you or done. Click one to go there |
+| **Join meetings** | A Join button for Zoom, Meet, Teams, Webex and FaceTime links in your calendar |
+| **Copy text from the screen** | Control-Option-T, drag over a picture or a video, and its text is copied. Works offline |
+| **Quick maths** | `18% of 2400`, `5 miles to km`, `3 lakh + 20k`, `500 usd to inr` |
+| **To-dos and water** | `Call mum tomorrow 6pm` reminds you then. A drop counts your glasses |
+| **Quiet mode** | Messages wait during a full-screen video and come back as one |
 | **More** | Dock apps, brightness and volume, sound output, calendar, weather, keep awake |
 
-Choose and arrange the buttons in Settings, and pick a theme: Midnight, Night City, Synthwave, Terminal and more.
+**A little life.** While nothing plays, the closed island can show the time, weather, battery and more, or a pair of eyes
+that follow your pointer and blink. While music plays, its edge can glow with the beat in the colours of the album cover.
+
+Choose and arrange the buttons in Settings, and pick a theme: Midnight, Night City, Synthwave, Terminal and more. A
+**look code** turns your theme, banner and visualizer into one line of text to share.
+
+**Your own scripts** can show messages too, once you turn that on under Extras:
+
+```bash
+make && open "archipelago://show?text=Build%20done&symbol=hammer.fill&color=green"
+```
 
 ### The Touch Bar
 
@@ -65,7 +83,7 @@ They follow the real beat of whatever plays. There are 11 styles, from Siri-like
 old music players. Tap to fill the whole Touch Bar, hold with one finger for styles, and with two for colours.
 
 On the dynamic island they also go **full screen**, drawn by the graphics chip at your display's own resolution, 60 times a second. Move the pointer for the music controls, which fade away again by
-themselves. Space plays and pauses, ← → change the song, ↑ ↓ change the style, and esc leaves.
+themselves. Space plays and pauses, ← → change the song, ↑ ↓ change the style, L shows the lyrics, and esc leaves.
 
 ![Six animated music visualizers: Bars, Scope, Ocean Mist, Fire Storm, Alchemy and Battery](docs/visualizers.gif)
 
@@ -109,7 +127,8 @@ All of them are optional.
 |---|---|
 | Accessibility | The esc button, unread badges on the Dock, and lines that move when you type |
 | System Audio Recording | Lets visualizers follow the beat (macOS 14.2 or later). Sound is never saved or sent |
-| Calendars | Your next event |
+| Calendars | Your next event and the Join button |
+| Screen Recording | Copying text from the screen. The picture is read on your Mac and deleted at once |
 | Automation | Controlling Music or Spotify |
 
 The app is signed on your own Mac, so macOS can forget these after you rebuild. If a switch looks on but nothing
@@ -126,6 +145,17 @@ Uninstall: quit the app and move `~/Applications/Archipelago.app` to the Trash. 
 `defaults delete io.github.davemannn.archipelago`
 
 </details>
+
+## What goes online
+
+| What | Where | When |
+|---|---|---|
+| Your city's position | open-meteo.com | After you choose a city for the weather |
+| Title and artist of the song | lrclib.net | After you turn on lyrics |
+| Nothing about you, just a request for today's rates | open.er-api.com | When you convert a currency |
+
+Clipboard history, messages and lyrics stay in memory and are gone when the app quits. Your to-dos are saved on your
+Mac only.
 
 ## The story
 
@@ -195,7 +225,9 @@ island and a Touch Bar island into one small, free app.
 
 To [Pock](https://github.com/pock/pock) and [boring.notch](https://github.com/TheBoredTeam/boring.notch) for showing
 what these corners of the Mac can be, to [mediaremote-adapter](https://github.com/ungive/mediaremote-adapter) for the
-idea of asking macOS what is playing through Perl, and to [Open-Meteo](https://open-meteo.com) for the weather.
+idea of asking macOS what is playing through Perl, and to [Open-Meteo](https://open-meteo.com) for the weather, [LRCLIB](https://lrclib.net) for the lyrics and
+[ExchangeRate-API](https://www.exchangerate-api.com) for the rates. Some of the extras were inspired by
+[DeskHalo](https://github.com/consoleisrealistic/dynamic-island-for-windows) for Windows, and written from scratch.
 
 ## License
 
