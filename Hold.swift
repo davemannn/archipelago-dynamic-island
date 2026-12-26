@@ -174,6 +174,17 @@ final class HoldPopup: NSView {
     private let startX: CGFloat
     private var hasMoved = false
     private var closeTimer: Timer?
+    private var outside: Outside?
+
+    /// Covers the rest of the Touch Bar while the choices stay up. A touch there only closes them,
+    /// so it never presses the button underneath by accident.
+    private final class Outside: NSView {
+        var touched: () -> Void = {}
+        override func touchesBegan(with event: NSEvent) { touched() }
+        override func touchesMoved(with event: NSEvent) {}
+        override func touchesEnded(with event: NSEvent) {}
+        override func touchesCancelled(with event: NSEvent) {}
+    }
 
     // Choices
     private var cells: [NSView] = []
@@ -327,6 +338,14 @@ final class HoldPopup: NSView {
     /// Held but not moved: leave the choices up for a tap, then tidy away.
     private func stayOpen() {
         addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(tapped(_:))).forTouchBar())
+        if let host = superview {
+            let outside = Outside(frame: host.bounds)
+            outside.autoresizingMask = [.width, .height]
+            outside.allowedTouchTypes = [.direct]
+            outside.touched = { [weak self] in self?.close() }
+            host.addSubview(outside, positioned: .below, relativeTo: self)
+            self.outside = outside
+        }
         closeTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.close() }
         }
@@ -343,6 +362,8 @@ final class HoldPopup: NSView {
 
     func close() {
         closeTimer?.invalidate()
+        outside?.removeFromSuperview()
+        outside = nil
         if HoldPopup.current === self { HoldPopup.current = nil }
         guard !Motion.isReduced else { removeFromSuperview(); return }
         Motion.scale(self, to: 0.85)
