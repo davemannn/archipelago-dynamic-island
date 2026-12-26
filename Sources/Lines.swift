@@ -58,14 +58,7 @@ enum LinePaint: String, CaseIterable, Identifiable {
     }
 
     /// Its colours side by side, for a menu on the Touch Bar.
-    @MainActor var swatch: NSImage {
-        let colors = colors
-        return NSImage(size: NSSize(width: 22, height: 16), flipped: false) { rect in
-            NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).addClip()
-            NSGradient(colors: colors)?.draw(in: rect, angle: 0)
-            return true
-        }
-    }
+    @MainActor var swatch: NSImage { .swatch(colors) }
 
     private static func rgb(_ hex: Int) -> NSColor {
         NSColor(srgbRed: CGFloat(hex >> 16 & 255) / 255, green: CGFloat(hex >> 8 & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
@@ -108,15 +101,8 @@ final class LinesView: NSView {
     private var pushes: [(place: Float, size: Float)] = []       // from keys and fingers
     /// Fills the whole Touch Bar, or a page of the screen island.
     var isExpanded = false
-    /// With these, a tap does something, and a hold with one or two fingers offers something.
-    var tapped: (() -> Void)?
-    var hold: (() -> HoldContent?)?
-    var holdWithTwo: (() -> HoldContent?)?
-    private var holdTimer: Timer?
-    private enum Finger { case up, down, sliding, holding, done }
-    private var finger = Finger.up
-    private var fingerCount = 0                      // the most at once during this touch
-    private var leader: (NSCopying & NSObjectProtocol)?
+    /// What a tap, a hold and two fingers do. A finger also plucks the lines.
+    private(set) lazy var touches = HoldTouches(on: self) { [weak self] in self?.slide(to: $0, isNew: $1) }
     private var style = LineStyle.siri
     private var colors: [NSColor] = []
     private var monitors: [Any] = []
@@ -183,7 +169,7 @@ final class LinesView: NSView {
         monitors = []
         music = nil
         calm?.cancel()
-        holdTimer?.invalidate()
+        touches.stop()
         painting?.invalidate()
         painting = nil
         setDrive(.none)
@@ -205,75 +191,10 @@ final class LinesView: NSView {
         needsLayout = true
     }
 
-    override func touchesBegan(with event: NSEvent) {
-        let down = fingers(event)
-        if finger == .up, let first = down.first {
-            finger = .down
-            leader = first.identity
-            slide(to: first.location(in: self).x, isNew: true)
-        }
-        guard finger == .down else { return }
-        fingerCount = max(fingerCount, down.count)
-        waitForHold()                        // a second finger gets the full time too
-    }
-
-    override func touchesMoved(with event: NSEvent) {
-        guard let x = position(event) else { return }
-        switch finger {
-        case .up, .done: return
-        case .holding: HoldPopup.current?.move(to: convert(NSPoint(x: x, y: 0), to: nil).x)
-        case .down where abs(x - lastX) <= (fingerCount > 1 ? 14 : 8): return      // two fingers are less steady
-        case .down, .sliding:
-            finger = .sliding
-            holdTimer?.invalidate()
-            slide(to: x, isNew: false)
-        }
-    }
-
-    override func touchesEnded(with event: NSEvent) {
-        holdTimer?.invalidate()
-        let was = finger
-        finger = .done                       // what the other finger still does no longer counts
-        if fingers(event).isEmpty { letGo() }
-        if was == .holding { HoldPopup.current?.release() } else if was == .down, fingerCount < 2 { tapped?() }
-        if finger == .up { fingerCount = 0 }
-    }
-
-    override func touchesCancelled(with event: NSEvent) {
-        holdTimer?.invalidate()
-        if finger == .holding { HoldPopup.current?.close() }
-        letGo()
-        fingerCount = 0
-    }
-
-    private func letGo() {
-        finger = .up
-        leader = nil
-    }
-
-    private func waitForHold() {
-        holdTimer?.invalidate()
-        guard hold != nil else { return }
-        let timer = Timer(timeInterval: 0.35, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.held() } }
-        RunLoop.main.add(timer, forMode: .common)
-        holdTimer = timer
-    }
-
-    private func held() {
-        guard finger == .down, let content = fingerCount > 1 ? (holdWithTwo ?? hold)?() : hold?(),
-              HoldPopup.open(content, from: self, at: convert(NSPoint(x: lastX, y: 0), to: nil).x) else { return }
-        finger = .holding
-    }
-
-    /// The fingers on the lines right now.
-    private func fingers(_ event: NSEvent) -> [NSTouch] {
-        event.touches(matching: .touching, in: self).filter { $0.type == .direct }
-    }
-
-    /// Where the first finger is. The second one only counts for what a hold offers.
-    private func position(_ event: NSEvent) -> CGFloat? {
-        fingers(event).first { $0.identity.isEqual(leader) }?.location(in: self).x
-    }
+    override func touchesBegan(with event: NSEvent) { touches.began(event) }
+    override func touchesMoved(with event: NSEvent) { touches.moved(event) }
+    override func touchesEnded(with event: NSEvent) { touches.ended(event) }
+    override func touchesCancelled(with event: NSEvent) { touches.cancelled() }
 
     // The pointer does the same in the Settings window.
     override func mouseDown(with event: NSEvent) { slide(to: convert(event.locationInWindow, from: nil).x, isNew: true) }

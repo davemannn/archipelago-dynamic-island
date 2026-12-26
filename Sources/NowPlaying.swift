@@ -10,6 +10,7 @@ final class NowPlaying: NSObject, ObservableObject {
     @Published private(set) var isPlaying = false
     @Published private(set) var title = ""
     @Published private(set) var artist = ""
+    @Published private(set) var album = ""
     @Published private(set) var art: NSImage?
     @Published private(set) var tint: NSColor?
     @Published private(set) var duration: Double = 0
@@ -26,6 +27,8 @@ final class NowPlaying: NSObject, ObservableObject {
     private var helperStarts = 0
     private var usesHelper = false
 
+    /// Everything there is to say about it, for the moving line on the island.
+    var details: String { [title, artist, album == title ? "" : album].filter { !$0.isEmpty }.joined(separator: "  ·  ") }
     var line: String { artist.isEmpty ? title : "\(title) · \(artist)" }
 
     func position(at date: Date) -> Double {
@@ -101,6 +104,8 @@ final class NowPlaying: NSObject, ObservableObject {
         player = app
         isPlaying = info["playing"] as? Bool ?? false
         setTrack(title: name, artist: info["artist"] as? String ?? "")
+        let record = info["album"] as? String ?? ""
+        if album != record { album = record }
         duration = info["duration"] as? Double ?? 0
         position = info["elapsed"] as? Double ?? 0
         positionDate = (info["time"] as? Double).map(Date.init(timeIntervalSince1970:)) ?? Date()
@@ -169,6 +174,7 @@ final class NowPlaying: NSObject, ObservableObject {
         isPlaying = false
         title = ""
         artist = ""
+        album = ""
         art = nil
         tint = nil
         duration = 0

@@ -9,6 +9,17 @@ struct HoldChoice {
     let pick: () -> Void
 }
 
+extension NSImage {
+    /// Colours side by side, for a menu.
+    static func swatch(_ colors: [NSColor]) -> NSImage {
+        NSImage(size: NSSize(width: 22, height: 16), flipped: false) { rect in
+            NSBezierPath(roundedRect: rect, xRadius: 5, yRadius: 5).addClip()
+            NSGradient(colors: colors)?.draw(in: rect, angle: 0)
+            return true
+        }
+    }
+}
+
 enum HoldContent {
     case choices([HoldChoice])
     /// A slider. `set` runs while sliding, `done` once at the end.
@@ -161,6 +172,104 @@ private final class TouchTracker: NSGestureRecognizer {
         if mode != .idle { button?.setPressed(false) }
         mode = .idle
         state = end
+    }
+}
+
+// MARK: - Taps and holds on a whole view
+
+/// For the visualizer and the banner: a tap, a hold with one finger, and a hold with two.
+@MainActor
+final class HoldTouches {
+    var tapped: (() -> Void)?
+    var hold: (() -> HoldContent?)?
+    var holdWithTwo: (() -> HoldContent?)?
+    private enum Finger { case up, down, sliding, holding, done }
+    private var finger = Finger.up
+    private var count = 0                    // the most fingers at once during this touch
+    private var leader: (NSCopying & NSObjectProtocol)?
+    private var startX: CGFloat = 0
+    private var timer: Timer?
+    private unowned let view: NSView
+    private let slid: (_ x: CGFloat, _ isNew: Bool) -> Void
+
+    init(on view: NSView, slid: @escaping (_ x: CGFloat, _ isNew: Bool) -> Void = { _, _ in }) {
+        self.view = view
+        self.slid = slid
+        view.allowedTouchTypes = [.direct]
+    }
+
+    func began(_ event: NSEvent) {
+        let down = fingers(event)
+        if finger == .up, let first = down.first {
+            finger = .down
+            leader = first.identity
+            startX = first.location(in: view).x
+            slid(startX, true)
+        }
+        guard finger == .down else { return }
+        count = max(count, down.count)
+        waitForHold()                        // a second finger gets the full time too
+    }
+
+    func moved(_ event: NSEvent) {
+        guard let x = position(event) else { return }
+        switch finger {
+        case .up, .done: return
+        case .holding: HoldPopup.current?.move(to: view.convert(NSPoint(x: x, y: 0), to: nil).x)
+        case .down where abs(x - startX) <= (count > 1 ? 14 : 8): return      // two fingers are less steady
+        case .down, .sliding:
+            finger = .sliding
+            stop()
+            slid(x, false)
+        }
+    }
+
+    func ended(_ event: NSEvent) {
+        stop()
+        let was = finger
+        finger = .done                       // what the other finger still does no longer counts
+        if fingers(event).isEmpty { letGo() }
+        let isTap = was == .down && count < 2
+        if finger == .up { count = 0 }
+        if was == .holding { HoldPopup.current?.release() } else if isTap { tapped?() }
+    }
+
+    func cancelled() {
+        stop()
+        if finger == .holding { HoldPopup.current?.close() }
+        letGo()
+        count = 0
+    }
+
+    func stop() { timer?.invalidate() }
+
+    private func letGo() {
+        finger = .up
+        leader = nil
+    }
+
+    private func waitForHold() {
+        stop()
+        guard hold != nil else { return }
+        let timer = Timer(timeInterval: 0.35, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.held() } }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    private func held() {
+        guard finger == .down, let content = count > 1 ? (holdWithTwo ?? hold)?() : hold?(),
+              HoldPopup.open(content, from: view, at: view.convert(NSPoint(x: startX, y: 0), to: nil).x) else { return }
+        finger = .holding
+    }
+
+    /// The fingers on the view right now.
+    private func fingers(_ event: NSEvent) -> [NSTouch] {
+        event.touches(matching: .touching, in: view).filter { $0.type == .direct }
+    }
+
+    /// Where the first finger is. The second one only counts for what a hold offers.
+    private func position(_ event: NSEvent) -> CGFloat? {
+        fingers(event).first { $0.identity.isEqual(leader) }?.location(in: view).x
     }
 }
 

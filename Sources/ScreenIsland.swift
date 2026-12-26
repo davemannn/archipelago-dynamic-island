@@ -63,12 +63,14 @@ final class IslandModel: ObservableObject {
             // Messages go under the notch. Small things sit on both sides of it.
             if isOfferingDrop { return CGSize(width: max(260, notch.width + 60), height: notch.height + 34) }
             if live.notice != nil { return CGSize(width: max(320, notch.width + 100), height: notch.height + 28) }
+            if isPlaying && Prefs.shared.screenSong { return CGSize(width: notch.width + 300, height: notch.height) }
             let side: CGFloat = hasTimer ? (isPlaying && Prefs.shared.showBars ? 92 : 68) : isPlaying ? 42 : 0
             return CGSize(width: notch.width + side * 2, height: notch.height)
         }
         if isOfferingDrop { return CGSize(width: 260, height: 34) }
         let height = ScreenIsland.menuBarHeight
         if live.notice != nil { return CGSize(width: 300, height: height) }
+        if isPlaying && Prefs.shared.screenSong { return CGSize(width: 320, height: height) }
         if isPlaying || hasTimer { return CGSize(width: hasTimer ? 220 : 190, height: height) }
         return CGSize(width: 90, height: 5)
     }
@@ -159,12 +161,18 @@ final class ScreenIsland {
     private var noticeEnd: DispatchWorkItem?
     private var openCheck: Timer?
     private var staysUntil = Date.distantPast
+    private var isFullScreen = false
     private var isMenuOpen = false           // a right-click menu may reach outside the island
 
     init() {
         for (name, isOpen) in [(NSMenu.didBeginTrackingNotification, true), (NSMenu.didEndTrackingNotification, false)] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.isMenuOpen = isOpen }
+            }
+        }
+        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.checkFullScreen() }
             }
         }
     }
@@ -179,7 +187,8 @@ final class ScreenIsland {
         }
         let hasContent = NowPlaying.shared.player != nil || Live.shared.focusEnd != nil
             || Live.shared.notice != nil || model.isOfferingDrop
-        if !model.isOpen && !hasContent && !prefs.screenIdle {
+        isFullScreen = FullScreen.isOn(Self.screen)
+        if !model.isOpen && ((!hasContent && !prefs.screenIdle) || (isFullScreen && !prefs.screenFullScreen)) {
             panel?.orderOut(nil)
             return
         }
@@ -190,6 +199,11 @@ final class ScreenIsland {
         if prefs.screenFullScreen { panel.collectionBehavior.insert(.fullScreenAuxiliary) }
         panel.orderFrontRegardless()
         resize()
+    }
+
+    /// Hides for a full-screen app and comes back after it. macOS shows the island there without being asked.
+    func checkFullScreen() {
+        if Prefs.shared.screenIsland, FullScreen.isOn(Self.screen) != isFullScreen { update() }
     }
 
     /// Shows a short message, such as the charger being connected.
@@ -489,7 +503,19 @@ struct IslandView: View {
                 } else {
                     Image(systemName: "timer").foregroundStyle(Color.themeAccent)
                 }
-                Spacer(minLength: 0)
+                if music.player != nil && prefs.screenSong {
+                    // Beside a notch, this fills exactly what is left of the left side.
+                    Marquee(text: music.details, color: look.ink, isMoving: music.isPlaying)
+                        .frame(width: model.notch == nil ? nil : 105).frame(maxHeight: .infinity)
+                        .accessibilityLabel(music.details)
+                    if let notch = model.notch {
+                        Color.clear.frame(width: notch.width)
+                        Spacer(minLength: 0)
+                    }
+                    if live.focusEnd == nil { timeLeft }
+                } else {
+                    Spacer(minLength: 0)
+                }
                 if let end = live.focusEnd {
                     Text(timerInterval: Date()...max(end, Date()), countsDown: true)
                         .font(.system(size: 12, weight: .medium)).monospacedDigit()
@@ -503,6 +529,22 @@ struct IslandView: View {
             }
             .padding(.horizontal, 15)
             .frame(maxHeight: .infinity)
+        }
+    }
+
+    /// How long the song still takes. It counts down by itself.
+    @ViewBuilder private var timeLeft: some View {
+        let left = music.duration - music.position(at: Date())
+        if left > 0 {
+            Group {
+                if music.isPlaying {
+                    Text(timerInterval: Date()...Date().addingTimeInterval(left), countsDown: true)
+                } else {
+                    Text(Duration.seconds(left), format: .time(pattern: left < 3600 ? .minuteSecond : .hourMinuteSecond))
+                }
+            }
+            .font(.system(size: 11)).monospacedDigit().foregroundStyle(ink.opacity(0.6)).lineLimit(1)
+            .multilineTextAlignment(.trailing).frame(width: left < 3600 ? 36 : 50, alignment: .trailing)
         }
     }
 

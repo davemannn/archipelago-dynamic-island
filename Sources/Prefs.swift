@@ -133,7 +133,7 @@ enum Widget: Hashable, Identifiable {
         case .clips: return "Tap to see what you copied lately. Hold and slide to copy one again. Kept in memory only, and passwords are skipped."
         case .apps: return "Tap for the whole Dock. Hold and slide to switch between running apps."
         case .dock: return "The Dock's icons straight on the main page. Swipe to scroll."
-        case .banner: return "Tap to fill the Touch Bar with your name. Hold to choose a style."
+        case .banner: return "Tap to fill the Touch Bar with your name, and tap it again to go back. Hold to choose a style, there too. On the open banner, hold with two fingers for the colours."
         case .shelf: return "Tap for the files on the shelf. Hold to send them all with AirDrop."
         case .battery: return "Tap for the battery settings. Hold to turn the display off."
         case .awake: return "Tap to keep the Mac from sleeping. Hold to choose for how long."
@@ -301,6 +301,8 @@ final class Prefs: ObservableObject {
     }
     @Published var islandColors = load("islandColors", false) { didSet { save("islandColors", islandColors) } }
     @Published var screenHover = load("screenHover", true) { didSet { save("screenHover", screenHover) } }
+    /// The song scrolls by in the closed island.
+    @Published var screenSong = load("screenSong", true) { didSet { save("screenSong", screenSong) } }
     @Published var screenGlow = load("screenGlow", true) { didSet { save("screenGlow", screenGlow) } }
     @Published var screenTrackPeek = load("screenTrackPeek", true) { didSet { save("screenTrackPeek", screenTrackPeek) } }
     @Published var shelf = load("shelf", true) { didSet { save("shelf", shelf) } }

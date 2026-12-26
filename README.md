@@ -39,7 +39,7 @@ Move the pointer to the top middle of the screen and it opens.
 
 | | |
 |---|---|
-| **Now playing** | Artwork, progress and controls for Music, Spotify and browsers, YouTube included |
+| **Now playing** | The song scrolls by while the island is closed. Open it for artwork, progress and controls, with Music, Spotify and browsers, YouTube included |
 | **Clipboard history** | Kept in memory only, and skips what password managers mark as secret |
 | **File shelf and AirDrop** | Drop files to park them, or drop them on AirDrop to send them |
 | **Focus timer** | Counts down in the island |
@@ -68,7 +68,7 @@ old music players. Tap to fill the whole Touch Bar, hold with one finger for sty
 
 ### Name banners
 
-Your name or any text, in eight moving street-art and cyberpunk styles. It doubles as a Touch Bar screen saver.
+Your name or any text, in eight moving street-art and cyberpunk styles. Hold for styles, or with two fingers for colours. It doubles as a Touch Bar screen saver.
 
 ![Eight banner styles: Night City, Neon sign, Code rain, Glitch, 8-bit, Bubble, Tag and Stickers](docs/banners.png)
 
@@ -172,6 +172,8 @@ If you like it, a ⭐ helps other people find it.
 ## FAQ
 
 **Does it work without a notch?** Yes. The island hangs from the top edge of the screen. On a notch it grows around the camera.
+
+**Does it get in the way of full-screen videos?** No. It hides while an app fills the screen, unless you turn that off.
 
 **Do I need a Touch Bar?** No. Without one, Archipelago is a dynamic island for your screen, and the Touch Bar settings stay hidden.
 

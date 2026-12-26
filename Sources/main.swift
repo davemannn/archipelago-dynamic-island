@@ -615,9 +615,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
             }
         case ID.lines:
             let lines = LinesView()
-            lines.tapped = { [weak self] in self?.openVisualizer() }
-            lines.hold = { Self.styleChoices() }
-            lines.holdWithTwo = { Self.colorChoices() }
+            lines.touches.tapped = { [weak self] in self?.openVisualizer() }
+            lines.touches.hold = { Self.styleChoices() }
+            lines.touches.holdWithTwo = { Self.colorChoices() }
             // All the room that is left. macOS doesn't stretch items, so measure the others. If something
             // turns out wider, macOS leaves the lines out first.
             let used = touchBar.defaultItemIdentifiers.filter { !$0.rawValue.hasPrefix(ID.lines.rawValue) }
@@ -634,9 +634,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         case ID.visualizer:
             let lines = LinesView()
             lines.isExpanded = true
-            lines.tapped = { [weak self] in self?.closePage() }
-            lines.hold = { Self.styleChoices() }
-            lines.holdWithTwo = { Self.colorChoices() }
+            lines.touches.tapped = { [weak self] in self?.closePage() }
+            lines.touches.hold = { Self.styleChoices() }
+            lines.touches.holdWithTwo = { Self.colorChoices() }
             lines.widthAnchor.constraint(equalToConstant: 1085).isActive = true
             lines.heightAnchor.constraint(equalToConstant: 30).isActive = true
             item.view = lines
@@ -652,7 +652,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         case ID.banner:
             let banner = BannerView(isMoving: false)
             afterOpening { [weak banner] in banner?.startMoving() }
-            banner.widthAnchor.constraint(equalToConstant: 940).isActive = true
+            banner.tap = { [weak self] in self?.closePage() }
+            banner.touches.hold = { Self.bannerStyles() }
+            banner.touches.holdWithTwo = { Self.bannerColors() }
+            banner.widthAnchor.constraint(equalToConstant: 1085).isActive = true
             banner.heightAnchor.constraint(equalToConstant: 30).isActive = true
             item.view = banner
         case ID.saver:
@@ -709,12 +712,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         case .apps: return iconButton(Icons.apps, #selector(openDock), as: .apps) { Self.appChoices() }
         case .dock: return makeDock(maxWidth: Widget.dock.width)
         case .banner: return iconButton(Icons.banner, #selector(openBanner), as: .banner) { [weak self] in
-            .choices(BannerStyle.allCases.map { style in
-                HoldChoice(title: style.name, isCurrent: style.rawValue == Prefs.shared.bannerStyle) {
-                    Prefs.shared.bannerStyle = style.rawValue
-                    self?.openBanner()
-                }
-            })
+            Self.bannerStyles { self?.openBanner() }
         }
         case .shelf: return shelfButton
         case .battery: return batteryButton
@@ -903,7 +901,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         pageBeforeSaver = nil
         if before?.wasOpen == true {
             if let items = before?.items, items != [ID.saver] {
-                openPage(items, fullWidth: items == [ID.banner] || items == [ID.visualizer], back: items != [ID.visualizer])
+                let isWhole = items == [ID.banner] || items == [ID.visualizer]
+                openPage(items, fullWidth: isWhole, back: !isWhole)
             } else {
                 openIsland()
             }
@@ -953,7 +952,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         })
     }
 
-    @objc private func openBanner() { openPage([ID.banner], fullWidth: true) }
+    @objc private func openBanner() { openPage([ID.banner], fullWidth: true, back: false) }
+
+    private static func bannerStyles(then done: @escaping () -> Void = {}) -> HoldContent {
+        .choices(BannerStyle.allCases.map { style in
+            HoldChoice(title: style.name, isCurrent: style.rawValue == Prefs.shared.bannerStyle) {
+                Prefs.shared.bannerStyle = style.rawValue
+                done()
+            }
+        })
+    }
+
+    private static func bannerColors() -> HoldContent {
+        .choices(BannerPaint.allCases.map { paint in
+            HoldChoice(title: paint.name, image: paint.swatch, isCurrent: paint.rawValue == Prefs.shared.bannerPaint) {
+                Prefs.shared.bannerPaint = paint.rawValue
+            }
+        })
+    }
 
     // MARK: Shelf
 
@@ -1018,6 +1034,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTouchBarDelegate, NS
         updateSystemLabel()
         if let systemPage, systemPage.window != nil { systemPage.update() }
         updateVisualizerAwake()
+        screenIsland.checkFullScreen()
         if SystemTouchBar.isAvailable { saver.check() }
         updateTray()
         checkClipboard()

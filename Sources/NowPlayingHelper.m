@@ -48,6 +48,7 @@ static void report(void) {
                 NSMutableDictionary *line = [@{
                     @"app": app, @"playing": @(isPlaying), @"title": title,
                     @"artist": value(@"Artist") ?: @"",
+                    @"album": value(@"Album") ?: @"",
                     @"duration": value(@"Duration") ?: @0, @"elapsed": value(@"ElapsedTime") ?: @0,
                 } mutableCopy];
                 for (NSString *key in @[@"duration", @"elapsed"])

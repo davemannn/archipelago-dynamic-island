@@ -40,6 +40,10 @@ enum BannerPaint: String, CaseIterable, Identifiable {
         case .sunset: return (rgb(0xFFE14D), rgb(0xFF5A36), rgb(0xB0127B), rgb(0x3FE0C5))
         }
     }
+    @MainActor var swatch: NSImage {
+        let colors = colors
+        return .swatch([colors.top, colors.bottom, colors.edge, colors.accent].compactMap(NSColor.init(cgColor:)))
+    }
 }
 
 // MARK: - Drawing
@@ -627,6 +631,16 @@ final class BannerView: NSView {
 
     /// Replaces "next style" when set.
     var tap: (() -> Void)?
+    /// What holding offers on the Touch Bar.
+    private(set) lazy var touches: HoldTouches = {
+        let touches = HoldTouches(on: self)
+        touches.tapped = { [weak self] in self?.tapped() }
+        return touches
+    }()
+    override func touchesBegan(with event: NSEvent) { touches.began(event) }
+    override func touchesMoved(with event: NSEvent) { touches.moved(event) }
+    override func touchesEnded(with event: NSEvent) { touches.ended(event) }
+    override func touchesCancelled(with event: NSEvent) { touches.cancelled() }
 
     /// False shows a still picture. Set it once whatever holds the banner has finished opening.
     private(set) var isMoving: Bool
@@ -645,7 +659,8 @@ final class BannerView: NSView {
         layer?.cornerRadius = 6
         strip.anchorPoint = .zero
         layer?.addSublayer(strip)
-        addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(tapped)).forTouchBar())
+        allowedTouchTypes = [.direct]
+        addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(tapped)))      // the pointer
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         NotificationCenter.default.addObserver(self, selector: #selector(update), name: Prefs.changed, object: nil)
@@ -679,7 +694,7 @@ final class BannerView: NSView {
         let style = BannerStyle(rawValue: prefs.bannerStyle) ?? .bubble
         let paint = BannerPaint(rawValue: prefs.bannerPaint) ?? .neon
         guard let tile = BannerArt.cached(text, style, paint, height: bounds.height) else { return }
-        setAccessibilityLabel("Banner: \(text). Tap for another style")
+        setAccessibilityLabel(tap == nil ? "Banner: \(text). Tap for another style" : "Banner: \(text)")
         tileWidth = CGFloat(tile.width) / 2
 
         CATransaction.begin()

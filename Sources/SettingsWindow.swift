@@ -474,7 +474,7 @@ struct SettingsView: View {
             Section("Opening") {
                 Toggle(isOn: $prefs.screenHover) { Named("Open on hover", "The island opens as soon as the pointer reaches it. When this is off, click it.") }
                 Toggle(isOn: $prefs.screenIdle) { Named("Keep a thin strip when idle", "Marks where the island is while nothing is going on. When this is off, the island only appears with music, a timer or a message.") }
-                Toggle("Show over full-screen apps", isOn: $prefs.screenFullScreen)
+                Toggle(isOn: $prefs.screenFullScreen) { Named("Show over full-screen apps", "When this is off, the island hides while a video, a game or another app fills the screen.") }
             }
             .disabled(!prefs.screenIsland)
             Section("Buttons") {
@@ -489,6 +489,7 @@ struct SettingsView: View {
                 Picker(selection: $prefs.islandIdle) {
                     ForEach(IslandIdle.allCases) { Text($0.name).tag($0) }
                 } label: { Named("When nothing plays, show", "What fills the open island without music. The clipboard history shows the time and date until you copy something.") }
+                Toggle(isOn: $prefs.screenSong) { Named("Song in the closed island", "The title, artist and album scroll by while something plays, next to the time that is left. When this is off, the island stays smaller.") }
                 Toggle(isOn: $prefs.screenTrackPeek) { Named("Announce new tracks", "Shows the title for a moment when the song changes.") }
                 Toggle("Glow behind the album cover", isOn: $prefs.screenGlow)
                 Toggle(isOn: $prefs.shelf) { Named("File shelf and AirDrop", "Drag a file towards the top of the screen. Drop it on the shelf to keep it at hand, or on the AirDrop box to send it. Nothing is copied or moved.") }
